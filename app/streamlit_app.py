@@ -1202,6 +1202,93 @@ def page_trades(_ov):
     st.caption(f"Saved in {tj.path(S)}. {DISCLAIMER}")
 
 
+@st.cache_data(ttl=300)
+def load_track():
+    from nse_research.plans import track
+    return _with_store(lambda s: track.load(s, S))
+
+
+def page_track(_ov):
+    from nse_research.plans import track
+    st.header("Track record")
+    mr = int(S["backtest"].get("min_trades_reliable", 30))
+    st.caption(
+        "How the app's own BUY and SELL plans actually did, followed forward on real prices. The rules are fixed in "
+        "advance and the same for every plan: you're in at the next day's open, but only if it opens inside the "
+        "entry zone (otherwise the plan is *not filled*, as the plan tells you to skip it). You're out at the stop, "
+        f"at target 1, or at the close after {S['backtest']['max_hold_days']} trading days, whichever comes first; "
+        "if the stop and target are both touched on one day, the stop is assumed. P/L uses the plan's quantity "
+        "after brokerage and taxes, before slippage. Your own trades are on the My trades page; this page is the "
+        "app's record, whether or not you took the plans.")
+    tr = load_track()
+    if tr is None:
+        return
+    sm = track.summary(tr, mr)
+    if sm["low_confidence"]:
+        st.warning(f"**Low confidence**: {sm['closed']} finished plan(s), fewer than {mr}. With so few, the numbers "
+                   "below can easily be luck, good or bad. Judge the app on this page only once it has "
+                   f"{mr}+ finished plans.", icon="⚠️")
+    c = st.columns(5)
+    c[0].metric("Plans followed", sm["plans"], f"{sm['closed']} finished, {sm['open']} running", delta_color="off")
+    if sm["closed"]:
+        c[1].metric("Made money", f"{sm['win_rate']:.0f}%", help="Share of finished plans with a profit.")
+        c[2].metric("Average R", f"{sm['avg_r']:+.2f}R",
+                    help="Average result in units of the risk to the stop. +1R = made what it risked; -1R = hit "
+                         "the stop. Above 0 means the plans make money on average.")
+        c[3].metric("Total P/L", _money(sm["total_pnl"]), "after costs", delta_color="off")
+        if sm.get("avg_nifty_pct") is not None:
+            c[4].metric("Average move vs Nifty 500", f"{sm['avg_move_pct']:+.1f}%",
+                        f"{sm['avg_move_pct'] - sm['avg_nifty_pct']:+.1f} pts vs {sm['avg_nifty_pct']:+.1f}%",
+                        help=f"Beat the index over the same days in {sm['beat_nifty_pct']:.0f}% of finished plans.")
+        bo = sm.get("by_outcome") or {}
+        st.caption("How they finished: " + ", ".join(f"{k} {v}" for k, v in
+                                                   (("target", bo.get("target", 0)), ("stop", bo.get("stop", 0)),
+                                                    ("time limit", bo.get("time", 0)))) +
+                   f". Not filled (opened outside the zone): {sm['not_filled']}.")
+    else:
+        st.info(track.summary_text(sm))
+    names = {"plan_day": "Plan day", "symbol": "Stock", "signal": "Signal", "outcome": "How it ended",
+             "entry_date": "Entry day", "entry": "Entry ₹", "stop": "Stop ₹", "t1": "T1 ₹", "exit_date": "Exit day",
+             "exit": "Exit ₹", "days": "Days", "qty": "Qty", "move_pct": "Move %", "r": "R", "pnl": "P/L ₹",
+             "nifty_pct": "Nifty 500 %", "vs_nifty_pp": "vs Nifty (pts)", "setups": "Setups", "note": "Note",
+             "zone_low": "Zone from ₹", "zone_high": "Zone to ₹"}
+    px = st.column_config.NumberColumn(format="%.2f")
+    pct = st.column_config.NumberColumn(format="%+.1f")
+    cfg = {"Entry ₹": px, "Stop ₹": px, "T1 ₹": px, "Exit ₹": px, "Zone from ₹": px, "Zone to ₹": px,
+           "Move %": pct, "Nifty 500 %": pct, "vs Nifty (pts)": pct,
+           "R": st.column_config.NumberColumn(format="%+.2f"), "P/L ₹": st.column_config.NumberColumn(format="localized")}
+
+    def show(df, cols):
+        d = df[cols].copy()
+        for k in ("plan_day", "entry_date", "exit_date"):
+            if k in d:
+                d[k] = pd.to_datetime(d[k]).dt.date
+        st.dataframe(d.rename(columns=names), hide_index=True, width="stretch", column_config=cfg)
+
+    for title, stat, cols, empty in (
+        ("Finished plans", "closed", ["plan_day", "symbol", "signal", "outcome", "entry_date", "entry", "stop", "t1",
+                                      "exit_date", "exit", "days", "move_pct", "r", "pnl", "nifty_pct", "vs_nifty_pp",
+                                      "setups"], "None yet."),
+        ("Still running (valued at the latest close, not in the totals)", "open",
+         ["plan_day", "symbol", "signal", "entry_date", "entry", "stop", "t1", "exit_date", "exit", "days",
+          "move_pct", "r", "pnl", "nifty_pct", "vs_nifty_pp", "setups"], "None."),
+        ("Not filled (opened outside the entry zone)", "not filled",
+         ["plan_day", "symbol", "signal", "zone_low", "zone_high", "note", "setups"], "None."),
+    ):
+        st.subheader(title)
+        part = tr[tr["status"] == stat] if len(tr) else tr
+        if part.empty:
+            st.write(empty)
+        else:
+            show(part, cols)
+    wait = int((tr["status"] == "waiting").sum()) if len(tr) else 0
+    if wait:
+        st.caption(f"{wait} plan(s) from the latest day are waiting for the next trading day's open.")
+    if len(tr):
+        st.download_button("Download as CSV", tr.to_csv(index=False), "track_record.csv", "text/csv")
+    st.caption(DISCLAIMER)
+
+
 def page_alerts(_ov):
     st.header("Alerts and daily runs")
     a = S["alerts"]
@@ -1265,7 +1352,8 @@ def page_settings(_ov):
     st.json(_mask(dict(S)), expanded=False)
 
 
-PAGES = {"Trade plans": page_plans, "My trades": page_trades, "Scanner": page_scanner, "Sectors": page_sectors,
+PAGES = {"Trade plans": page_plans, "My trades": page_trades, "Track record": page_track,
+         "Scanner": page_scanner, "Sectors": page_sectors,
          "Stock chart": page_chart, "Fundamentals": page_fundamentals,
          "Smart money": page_smart_money, "Backtest": page_backtest,
          "Alerts": page_alerts, "Data health": page_health, "Settings": page_settings}
