@@ -163,7 +163,8 @@ trade_plan:
   t1_r: 2.0                     # target 1 = entry + 2 × risk, or the nearest resistance if it sits between min_rr and t2
   t2_r: 3.0                     # target 2 = entry + 3 × risk
   min_rr: 1.5                   # resistance is used as target 1 only if it is at least this many R away
-  min_room_r: 1.0               # AVOID if the nearest resistance (support for shorts) is closer than this many R
+  min_room_r: 1.5               # AVOID a long if the nearest resistance is closer than this many R (was 1.0; research round 2)
+  min_room_r_short: 1.0         # AVOID a short if the nearest support is closer than this many R (1.5 made shorts worse)
   avoid_negative_expectancy: true   # AVOID a setup whose backtest lost money (expectancy ≤ 0) over enough trades
   avoid_red_flags: 3            # AVOID a long with at least this many fundamental red flags (0 = never)
   max_turnover_pct: 5.0         # warn if the position is more than this % of the stock's 20-day average daily turnover

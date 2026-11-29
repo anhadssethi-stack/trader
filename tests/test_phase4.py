@@ -155,6 +155,14 @@ def test_avoid_little_room(settings):
     assert p.signal == "AVOID" and any("little room" in a for a in p.avoid)
 
 
+def test_min_room_long_vs_short(settings):
+    # 1.25R of room (risk 4): under the long threshold (1.5R), over the short one (1.0R)
+    p = build_plan(_row(resistance=105.0), settings, _bt())
+    assert p.signal == "AVOID" and any("less than 1.5R" in a for a in p.avoid)
+    s = build_plan(_row(setups_today=["S_breakdown_long"], support=95.0), settings, _bt("S_breakdown_long"))
+    assert s.signal == "SELL" and not any("little room" in a for a in s.avoid)
+
+
 def test_avoid_short_not_in_fo(settings):
     p = build_plan(_row(setups_today=["S_breakdown_long"], short_possible=False, support=80.0),
                    settings, _bt("S_breakdown_long"))

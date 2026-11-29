@@ -35,3 +35,28 @@ volume_up -0.126 -> -0.064.
 - Shareholding history for FIIs is only 2-14 quarters, so the smart-money test is weak.
 - Filters were applied after the fact to the 3×ATR trade list (a skipped trade does not free the stock for an earlier re-entry).
 - Script: research/round1_filters.py on branch claude/project-thread-24rfxv. Full tables: ~/trader/data/research/round1/.
+
+# Round 2 (2026-11-29): targets at resistance vs fixed R multiples
+
+Question: set targets at the nearest resistance instead of fixed 2R/3R? Script: research/round2_targets.py
+(read-only). All variants use the 3×ATR stop and the same entries. OOS = entries from 2023-11-17. Nothing was tuned:
+the thresholds are the ones already in settings.yaml.
+
+Pooled longs, avg R after costs:
+
+| Variant | IS | OOS | OOS trades |
+|---|---|---|---|
+| fixed 2R target (backtest today) | +0.181 | -0.039 | 37,976 |
+| current plan rule (skip under 1R, T1 at resistance if 1.5-3R) | +0.188 | +0.024 | 14,518 |
+| fixed 2R, skip if resistance under 1.5R | +0.190 | +0.038 | 13,749 |
+| T1 at nearest resistance, skip under 1.5R | +0.191 | +0.039 | |
+| half at nearest, half at next resistance, skip under 1.5R | +0.216 | +0.038 | |
+
+- Where the target sits barely matters. With a 3×ATR stop the nearest resistance is almost always under 1R away or
+  there is none (new highs), so a resistance target rarely differs from 2R.
+- The skip rule is what helps: longs with resistance under 1.5R away lost OOS (under 1R -0.08R, 1-1.5R -0.21R),
+  longs with no resistance overhead made +0.07R. Skipping improved OOS in all 9 long setups, at about 64% fewer trades.
+- Shorts got worse with the skip rule, so it applies to longs only.
+- Outcome: trade_plan.min_room_r 1.0 -> 1.5 for longs (min_room_r_short stays 1.0). Targets stay 2R/3R.
+- Caveat: each variant gates one-trade-per-symbol separately, so a skipped signal does not block a later one; the skip
+  variants therefore take some trades the fixed-2R run never took.
