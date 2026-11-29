@@ -7,6 +7,8 @@ Kinds (each can be switched off in settings.yaml → alerts.kinds):
 - sector_turn:   a sector moved into Leading or Improving, or out of Leading
 - investor_deal: a bulk/block deal by a name on your smart-money watch list
 - run_problem:   a step of the daily run failed, or the price data is stale
+- trade_exit:    a trade you took hit its stop / target, the signal flipped, or it reached the max holding days
+  (rules in portfolio/trades.py)
 """
 from __future__ import annotations
 

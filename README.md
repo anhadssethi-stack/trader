@@ -497,6 +497,7 @@ stored data, with no downloads and no notifications (`--no-send`).
 | sector_turn | a sector moves into Leading or Improving, or out of Leading |
 | investor_deal | a bulk/block deal by a name on `smart_money.investors` |
 | run_problem | a step of the daily run failed, or prices are older than the last trading day |
+| trade_exit | a trade you recorded reached its stop or a target, its signal flipped, or it hit the max holding days (see My trades below) |
 
 **Watch list.** Add price alerts on the dashboard's Alerts page: pick a stock, an "above"
 and/or "below" price and an optional note. Or press **Watch this plan** on a BUY/SELL trade
@@ -526,6 +527,29 @@ Each alert is stored once per day, so rerunning the day doesn't send it twice. C
   `alerts.telegram.chat_id` and `NSE_ALERT_TELEGRAM_TOKEN` the same way.
 
 Test with `python -m nse_research.cli alerts --test`, or the button on the Alerts page.
+
+### My trades: record what you took, see the P/L, get exit alerts
+
+On a BUY or SELL plan, open **I took this trade**, check the price and quantity your broker
+gave you (the stop and targets are copied from the plan) and press **Save trade**. Trades
+not on a plan can be added by hand on the **My trades** page.
+
+My trades shows open trades valued at the latest close, closed trades, and totals: open
+(unrealised) and closed (realised) P/L in rupees after brokerage and taxes, R multiple (P/L ÷
+the rupees you risked to the stop) and win rate. When you exit with your broker, record it with
+**Close trade**. Trades are saved in `data/trades.yaml`, out of git.
+
+After each daily run a `trade_exit` alert fires, once per trade and event, when:
+
+| Event | Rule |
+|---|---|
+| stop | the day's low (long) / high (short) reached your stop |
+| t1 / t2 | the day's high (long) / low (short) reached target 1 / 2 (a gap through T2 sends only T2) |
+| flip | today's plan for the stock points the other way (SELL on a long, BUY on a short) |
+| time | the trade has been open `profile.holding_days_max` days |
+
+These are end-of-day checks on daily highs and lows, not live prices: a stop can be hit
+during the day well before the evening alert, so place a stop order with your broker too.
 
 ### Forward view: bull / base / bear scenarios
 

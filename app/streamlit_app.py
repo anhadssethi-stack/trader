@@ -884,6 +884,34 @@ def stock_scenarios(sym: str):
     return stock_view(close, fund, S["scenarios"])
 
 
+def took_trade_form(p):
+    """'I took this trade': record the fill so the app tracks P/L and sends exit alerts."""
+    from nse_research.portfolio import trades as tj
+    with st.expander(f"✅ I took this trade — record it on My trades"):
+        with st.form(f"took_{p.symbol}"):
+            st.caption("Enter what you actually got from your broker. The stop and targets are copied from the "
+                       "plan; change them if you placed different ones.")
+            c = st.columns(3)
+            price = c[0].number_input("Price you got ₹", min_value=0.0, value=float(p.entry), step=0.05,
+                                      format="%.2f")
+            qty = c[1].number_input("Quantity", min_value=0, value=int(p.qty), step=1)
+            d = c[2].date_input("Date", value=pd.Timestamp.today().date())
+            c = st.columns(3)
+            stop = c[0].number_input("Stop ₹", min_value=0.0, value=float(p.stop), step=0.05, format="%.2f")
+            t1 = c[1].number_input("Target 1 ₹", min_value=0.0, value=float(p.t1.price), step=0.05, format="%.2f")
+            t2 = c[2].number_input("Target 2 ₹", min_value=0.0, value=float(p.t2.price), step=0.05, format="%.2f")
+            note = st.text_input("Note (optional)", key=f"tnote_{p.symbol}")
+            if st.form_submit_button("Save trade"):
+                try:
+                    t = tj.open_trade(S, p.symbol, p.side, price, qty, d, stop or None, t1 or None, t2 or None,
+                                      note, getattr(p, "day", None))
+                    st.success(f"Saved: {'bought' if p.side == 'long' else 'sold short'} {t['qty']:,} "
+                               f"{t['symbol']} at ₹{t['entry_price']:,.2f}. Track it on the My trades page; "
+                               "you'll get an alert when it reaches the stop or a target.")
+                except ValueError as err:
+                    st.error(str(err))
+
+
 def show_plan(p):
     from nse_research.backtest.setups import SETUP_BY_ID as SB
     icon = {"BUY": "🟢", "SELL": "🔴", "AVOID": "⚪"}[p.signal]
@@ -924,12 +952,14 @@ def show_plan(p):
           f"₹{risk:,.2f} per share = {int(S.risk_amount // risk) if risk else 0:,} shares; "
           f"max position ₹{S.max_position_value:,.0f} ÷ ₹{p.entry:,.2f} = {int(S.max_position_value // p.entry):,}. "
           f"The smaller is used: **{p.qty:,}**.")
-    if p.signal in ("BUY", "SELL") and st.button("👁 Watch this plan", key=f"watch_{p.symbol}",
-                                                   help="Get an alert if it closes beyond the stop or target 1."):
-        from nse_research.alerts import watchlist as wlm
-        e = wlm.add(S, **wlm.plan_levels(p))
-        st.success(f"Watching {p.symbol}: alert above ₹{e['above']:,.2f} or below ₹{e['below']:,.2f}. "
-                   "See or change it on the Alerts page.")
+    if p.signal in ("BUY", "SELL"):
+        took_trade_form(p)
+        if st.button("👁 Watch this plan", key=f"watch_{p.symbol}",
+                     help="Get an alert if it closes beyond the stop or target 1."):
+            from nse_research.alerts import watchlist as wlm
+            e = wlm.add(S, **wlm.plan_levels(p))
+            st.success(f"Watching {p.symbol}: alert above ₹{e['above']:,.2f} or below ₹{e['below']:,.2f}. "
+                       "See or change it on the Alerts page.")
     if p.history:
         st.info("**What happened before** (the backtest of this setup, not a forecast)\n"
                 + "\n".join(f"- {h}" for h in p.history))
@@ -1070,6 +1100,108 @@ def page_watchlist(ov):
     st.caption(f"Saved in {wlm.path(S)}.")
 
 
+def page_trades(_ov):
+    from nse_research.portfolio import trades as tj
+    st.header("My trades")
+    st.caption("Trades you took, with profit or loss after brokerage and taxes. Open trades are valued at the "
+               "latest closing price (end-of-day data, not live). After each evening run you get an alert when "
+               "a trade reaches its stop or a target, when the app's signal turns the other way, or when it has "
+               f"been held {S['profile'].get('holding_days_max', 180)} days.")
+    book = tj.load(S)
+    last = load_watch_closes()
+    tab = tj.table(book, last, S["costs"])
+    sm = tj.summary(tab)
+    c = st.columns(4)
+    c[0].metric("Open trades", sm["open"], f"{_money(sm['invested'])} invested", delta_color="off")
+    c[1].metric("Open P/L (unrealised)", _money(sm["unrealised"]),
+                f"{sm['unrealised'] / S['profile']['capital'] * 100:+.2f}% of capital", delta_color="off")
+    c[2].metric("Closed P/L (realised)", _money(sm["realised"]),
+                f"{sm['realised'] / S['profile']['capital'] * 100:+.2f}% of capital", delta_color="off")
+    c[3].metric("Closed trades won", f"{sm['wins']} of {sm['closed']}",
+                f"{sm['win_rate']:.0f}% win rate" if sm["win_rate"] is not None else "none closed yet",
+                delta_color="off")
+    money = st.column_config.NumberColumn(format="localized")
+    px = st.column_config.NumberColumn(format="%.2f")
+    cfg = {"Entry ₹": px, "Now ₹": px, "Exit ₹": px, "Stop ₹": px, "T1 ₹": px, "T2 ₹": px,
+           "Invested ₹": money, "P/L ₹": money, "Move %": st.column_config.NumberColumn(format="%+.1f"),
+           "R": st.column_config.NumberColumn(format="%+.2f", help="P/L divided by what you risked to the stop.")}
+    names = {"symbol": "Stock", "side": "Side", "entry_date": "Entry date", "entry_price": "Entry ₹", "qty": "Qty",
+             "invested": "Invested ₹", "price": "Now ₹", "stop": "Stop ₹", "t1": "T1 ₹", "t2": "T2 ₹",
+             "move_pct": "Move %", "pnl": "P/L ₹", "r": "R", "days": "Days", "exit_date": "Exit date",
+             "exit_reason": "Why closed", "note": "Note"}
+
+    st.subheader("Open trades")
+    o = tab[tab["status"] == "open"] if not tab.empty else tab
+    if o.empty:
+        st.write("No open trades. On the Trade plans page, open a BUY or SELL plan and use "
+                 "**I took this trade**, or add one by hand below.")
+    else:
+        cols = ["symbol", "side", "entry_date", "entry_price", "qty", "price", "move_pct", "pnl", "r", "stop", "t1",
+                "t2", "days", "note"]
+        st.dataframe(o[cols].rename(columns=names), hide_index=True, width="stretch", column_config=cfg)
+        with st.form("close_trade"):
+            st.markdown("**Close a trade** (after you sell, or buy back a short, with your broker)")
+            ids = o["id"].tolist()
+            c = st.columns([2, 1, 1, 2])
+            pick = c[0].selectbox("Trade", ids, format_func=lambda i: f"{i} ({o.set_index('id').at[i, 'side']})")
+            nowp = o.set_index("id").at[pick, "price"] if pick else None
+            xp = c[1].number_input("Exit price ₹", min_value=0.0, value=float(nowp or 0.0), step=0.05,
+                                   format="%.2f")
+            xd = c[2].date_input("Exit date", value=pd.Timestamp.today().date())
+            why = c[3].selectbox("Why", tj.EXIT_REASONS, index=len(tj.EXIT_REASONS) - 1)
+            if st.form_submit_button("Close trade"):
+                try:
+                    t = tj.close_trade(S, pick, xp, xd, why)
+                    pnl = tj.table([t], {}, S["costs"])["pnl"].iloc[0]
+                    st.success(f"Closed {t['symbol']}: {_money(pnl)} after costs.")
+                    st.rerun()
+                except ValueError as err:
+                    st.error(str(err))
+
+    st.subheader("Closed trades")
+    cl = tab[tab["status"] == "closed"] if not tab.empty else tab
+    if cl.empty:
+        st.write("None yet.")
+    else:
+        cols = ["symbol", "side", "entry_date", "entry_price", "exit_date", "price", "qty", "pnl", "r", "days",
+                "exit_reason", "note"]
+        st.dataframe(cl[cols].rename(columns={**names, "price": "Exit ₹"}).sort_values("Exit date", ascending=False),
+                     hide_index=True, width="stretch", column_config=cfg)
+        st.download_button("Download all trades as CSV", tab.to_csv(index=False), "my_trades.csv", "text/csv")
+
+    with st.expander("Add a trade by hand (one that isn't on a trade plan)"):
+        with st.form("manual_trade", clear_on_submit=True):
+            c = st.columns(4)
+            syms = sorted(last)
+            sym = c[0].selectbox("Stock", syms, index=None, placeholder="Type to search") if syms else \
+                c[0].text_input("Stock symbol (NSE)")
+            side = c[1].selectbox("Side", ["long", "short"], format_func=lambda x: {"long": "Bought (long)",
+                                                                                  "short": "Sold short"}[x])
+            price = c[2].number_input("Price ₹", min_value=0.0, step=0.05, format="%.2f")
+            qty = c[3].number_input("Quantity", min_value=0, step=1)
+            c = st.columns(4)
+            d = c[0].date_input("Date", value=pd.Timestamp.today().date())
+            stop = c[1].number_input("Stop ₹ (optional)", min_value=0.0, step=0.05, format="%.2f")
+            t1 = c[2].number_input("Target 1 ₹ (optional)", min_value=0.0, step=0.05, format="%.2f")
+            t2 = c[3].number_input("Target 2 ₹ (optional)", min_value=0.0, step=0.05, format="%.2f")
+            note = st.text_input("Note (optional)")
+            if st.form_submit_button("Save trade"):
+                try:
+                    t = tj.open_trade(S, sym or "", side, price, qty, d, stop or None, t1 or None, t2 or None, note)
+                    st.success(f"Saved {t['id']}.")
+                    st.rerun()
+                except ValueError as err:
+                    st.error(str(err))
+
+    if book:
+        with st.expander("Delete a trade entered by mistake"):
+            gone = st.selectbox("Trade", [t["id"] for t in book], index=None, key="del_trade")
+            if gone and st.button(f"Delete {gone}", type="secondary"):
+                tj.delete_trade(S, gone)
+                st.rerun()
+    st.caption(f"Saved in {tj.path(S)}. {DISCLAIMER}")
+
+
 def page_alerts(_ov):
     st.header("Alerts and daily runs")
     a = S["alerts"]
@@ -1133,7 +1265,7 @@ def page_settings(_ov):
     st.json(_mask(dict(S)), expanded=False)
 
 
-PAGES = {"Scanner": page_scanner, "Trade plans": page_plans, "Sectors": page_sectors,
+PAGES = {"Trade plans": page_plans, "My trades": page_trades, "Scanner": page_scanner, "Sectors": page_sectors,
          "Stock chart": page_chart, "Fundamentals": page_fundamentals,
          "Smart money": page_smart_money, "Backtest": page_backtest,
          "Alerts": page_alerts, "Data health": page_health, "Settings": page_settings}
