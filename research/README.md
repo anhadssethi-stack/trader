@@ -120,3 +120,7 @@ IS = 2017-02 to 2023-11-17, OOS = 2023-11-17 to 2026-11-27. Each period starts f
   published evidence (NSE runs momentum indices on the same idea). Drawdowns are deep, 31-42%. Stops cut the return.
 - Caveats: returns are simple (no compounding) on a fixed ₹5L per slot; the index excludes dividends (about 1-1.5%/yr); a stock that
   stops trading is sold at its last close; 2020-21 small/mid-cap boom inflates IS.
+
+## Round 5: volatility-squeeze breakouts (`round5_squeeze.py`)
+Breakouts (20/55-day high on volume, and breakout + RS) filtered to those following a squeeze: yesterday's BB width, ATR% or 20-day range in the stock's lowest 20% of the past 250 days (threshold not tuned). Current rules apply (3xATR stop, 2R target, 60-day max hold, costs), and the account is ₹50L with 10 slots.
+Result (2026-11-29): all squeeze variants were better or similar in-sample but worse OOS: −0.16 to −0.19R vs −0.04R for plain breakouts (SE ~0.03R), and win rate ~32% vs 37%. No variant beat the Nifty 500 in any period. Not adopted.
