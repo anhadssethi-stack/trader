@@ -68,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         fp.add_argument("--limit", type=int, help="fetch at most this many stocks this run")
         fp.add_argument("--force", action="store_true", help="re-fetch even if fetched recently")
     sub.add_parser("sectors")
+    sub.add_parser("momentum", help="this month's momentum top-10 list and what to buy / sell")
     pl = sub.add_parser("plans")
     pl.add_argument("--all", action="store_true", help="also list AVOID plans")
     btp = sub.add_parser("backtest")
@@ -99,6 +100,25 @@ def main(argv: list[str] | None = None) -> int:
             if r.trades == 0:
                 print(f"\n{r.setup}: no trades. " + " ".join(warnings_for(r._asdict(), s["backtest"])))
         print(f"\nSaved as run {run_id}. Open the Backtest page in the dashboard for details.")
+        return 0
+
+    if a.cmd == "momentum":
+        from .data.store import Store
+        from .momentum import strategy as ms
+        st = Store(a.db or s.path("db_path"), read_only=True)      # read-only: safe while the daily job runs
+        pr = ms.params(s)
+        panel = ms.load_panel(st, s, str((pd.Timestamp.today() - pd.Timedelta(days=75)).date()))
+        v = ms.current(panel, pr) if not panel.C.empty else {"as_of": None}
+        if v["as_of"] is None:
+            print("Not enough price history to rank stocks.")
+            return 0
+        print(f"Momentum top {pr['top_n']} from the {v['as_of']:%d %b %Y} close "
+              f"(₹{pr['slot_value']:,.0f} each), compared with {v['vs']}:\n")
+        cols = ["rank", "action", "symbol", "sector", "mom_pct", "close", "qty"]
+        print(v["table"][cols].round(1).to_string(index=False))
+        print(f"\nSell: {', '.join(v['sell']) or 'nothing'}. Next rebalance after the close on about "
+              f"{v['next_rebalance']:%d %b %Y}.")
+        print("Expect falls of 30-40% along the way. Paper-trade it first (Momentum page). Not investment advice.")
         return 0
 
     if a.cmd == "scenarios":

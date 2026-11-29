@@ -1,4 +1,4 @@
-"""NSE Research dashboard: scanner, trade plans, sectors, scenarios, alerts, charts, fundamentals,
+"""NSE Research dashboard: scanner, trade plans, momentum, sectors, scenarios, alerts, charts, fundamentals,
 smart money, backtests.
 
 Run:  streamlit run app/streamlit_app.py
@@ -1289,6 +1289,229 @@ def page_track(_ov):
     st.caption(DISCLAIMER)
 
 
+@st.cache_resource(ttl=600, show_spinner="Ranking stocks by 12-month return…")
+def load_momentum(since: str | None):
+    from nse_research.momentum import strategy as ms
+    return _with_store(lambda s: (ms.load_panel(s, S, since), ms.load_bench(s, S)))
+
+
+def _mom_table(df, cols, names, key):
+    pct = st.column_config.NumberColumn(format="%+.1f")
+    cfg = {"Close ₹": st.column_config.NumberColumn(format="%.2f"), "12-1 return %": pct, "Above 200 DMA %": pct,
+           "From 52w high %": pct, "Value ₹": st.column_config.NumberColumn(format="localized"),
+           "Entry ₹": st.column_config.NumberColumn(format="%.2f"), "Now ₹": st.column_config.NumberColumn(format="%.2f"),
+           "Exit ₹": st.column_config.NumberColumn(format="%.2f"), "P/L ₹": st.column_config.NumberColumn(format="localized"),
+           "Return %": pct}
+    d = df[[c for c in cols if c in df]].copy()
+    for k in ("value", "pnl"):
+        if k in d:
+            d[k] = d[k].round(0)
+    for k in ("entry_date", "exit_date"):
+        if k in d:
+            d[k] = pd.to_datetime(d[k]).dt.date
+    st.dataframe(d.rename(columns=names), hide_index=True, width="stretch", column_config=cfg, key=key)
+
+
+def _mom_curve(res, title, label="Momentum (paper)"):
+    fig = go.Figure()
+    fig.add_scatter(x=res["equity"].index, y=res["equity"], name=label, line={"width": 2})
+    if res.get("bench") is not None:
+        fig.add_scatter(x=res["bench"].index, y=res["bench"], name=f"{S['benchmark']['index_name']} (same ₹)",
+                        line={"width": 1.5, "dash": "dot"})
+    fig.update_layout(title=title, height=360, margin={"l": 10, "r": 10, "t": 40, "b": 10},
+                      yaxis_title="₹", legend={"orientation": "h", "y": -0.15})
+    st.plotly_chart(fig, width="stretch")
+
+
+def page_momentum(_ov):
+    from nse_research.momentum import paper, strategy as ms
+    pr = ms.params(S)
+    R = ms.RESEARCH
+    st.header("Momentum: monthly top 10")
+    st.caption(
+        f"At each month-end, hold the {pr['top_n']} strongest stocks by 12-month return ignoring the latest month "
+        f"(12-1 momentum), {_money(pr['slot_value'])} each ({pr['slot_pct']:.0f}% of {_money(pr['capital'])}), "
+        f"bought at the next day's open and held until the next month-end. No stop. Only stocks in the top "
+        f"{pr['universe_top_n']} by turnover that day, closing above their {pr['trend_dma']} DMA, qualify. "
+        "This is separate from the daily trade plans. Settings: settings.yaml → momentum.")
+    st.error(
+        f"**Expect deep falls.** In testing this rule fell up to **{R['is_dd']:.0f}%** from its peak before Nov "
+        f"2023 and **{R['oos_dd']:.0f}%** after, against {R['n500_is_dd']:.0f}% and {R['n500_oos_dd']:.0f}% for the "
+        f"Nifty 500. On {_money(pr['capital'])}, a 35% fall is about {_money(pr['capital'] * 0.35)} down, often over "
+        "several months in a row. It "
+        f"made +{R['oos_ret']:.1f}%/yr after Nov 2023 vs +{R['n500_oos_ret']:.1f}%/yr for the Nifty 500 "
+        f"(+{R['is_ret']:.1f}% vs +{R['n500_is_ret']:.1f}% before), but past results can fail to repeat, and "
+        "2020–21 flatters the earlier figure. **Paper-trade it first** and only use money you could leave through "
+        "a 40% fall without selling.", icon="⚠️")
+    state = paper.load(S)
+    today = pd.Timestamp.today().normalize()
+    since = min(pd.Timestamp(state["start_after"]) - pd.Timedelta(days=40), today - pd.Timedelta(days=75)) \
+        if state else today - pd.Timedelta(days=75)
+    got = load_momentum(str(since.date()))
+    if got is None:
+        return
+    panel, bench = got
+    if panel.C.empty:
+        st.info("Not enough stored price history to rank stocks. Run the backfill first (see README).")
+        return
+
+    # ---- paper portfolio (needed first: this month's actions are versus your paper holdings)
+    res, first = None, None
+    if state:
+        first = paper.first_rebalance(panel, state["start_after"])
+        if first is not None:
+            res = ms.simulate(panel, bench, pr, S["costs"], first)
+    holdings_before = None
+    v0 = ms.current(panel, pr)
+    if res is not None and v0.get("as_of") is not None:
+        # paper holdings just before the latest month-end's trades
+        log = [e for e in res["log"] if e["signal_day"] == v0["as_of"]]
+        if log:
+            holdings_before = [s for s in log[0]["keep"] + log[0]["sell"]]
+        elif res["pending"] is not None and res["pending"]["day"] == v0["as_of"]:
+            holdings_before = res["next_holdings"]
+    v = ms.current(panel, pr, holdings_before) if holdings_before is not None else v0
+    if v.get("as_of") is None:
+        st.info("No completed month in the stored data yet.")
+        return
+
+    st.subheader(f"The list from the {v['as_of']:%d %b %Y} close")
+    when = (f"Trade at the open on {v['trade_day']:%a %d %b}." if v.get("trade_day") is not None else
+            "These were the trades at the next open after that close.")
+    st.markdown(f"{when} Next rebalance: after the close on about **{v['next_rebalance']:%a %d %b %Y}** "
+                "(the month's last trading day), trading at the next open. Compared with " + v["vs"] + ".")
+    c = st.columns(3)
+    c[0].metric("Buy", len(v["buy"]))
+    c[1].metric("Keep", len(v["keep"]))
+    c[2].metric("Sell", len(v["sells"]))
+    names = {"rank": "Rank", "action": "Action", "symbol": "Stock", "company": "Company", "sector": "Sector",
+             "mom_pct": "12-1 return %", "close": "Close ₹", "above_dma_pct": "Above 200 DMA %",
+             "from_high_pct": "From 52w high %", "qty": "Qty", "value": "Value ₹", "why": "Why it goes",
+             "entry_date": "Bought", "entry": "Entry ₹", "price": "Now ₹", "pnl": "P/L ₹", "ret_pct": "Return %",
+             "exit_date": "Sold", "exit": "Exit ₹"}
+    _mom_table(v["table"], ["rank", "action", "symbol", "company", "sector", "mom_pct", "close", "above_dma_pct",
+                            "from_high_pct", "qty", "value"], names, "mom_list")
+    st.caption(f"Qty = {_money(pr['slot_value'])} ÷ that close, a guide only: buy with the slot amount at the "
+               "open. Prices are split-adjusted closes.")
+    if len(v["sells"]):
+        st.markdown("**Sell**")
+        _mom_table(v["sells"], ["symbol", "company", "why"], names, "mom_sells")
+    sec = v["table"]["sector"][v["table"]["sector"] != "—"].value_counts()
+    if len(sec) and sec.iat[0] >= max(3, pr["top_n"] * 0.4):
+        st.warning(f"{sec.iat[0]} of the {len(v['table'])} stocks are in {sec.index[0]}: momentum often bunches "
+                   "into one sector, so one bad sector month hits the whole list.")
+    p = v.get("provisional")
+    if p:
+        with st.expander(f"If the month ended today ({p['as_of']:%d %b}): who would come in and go out"):
+            st.write(f"Would buy: {', '.join(p['buy']) or 'none'}. Would sell: {', '.join(p['sell']) or 'none'}. "
+                     "Provisional only: nothing changes until the month-end close.")
+            _mom_table(p["ranked"].head(pr["top_n"] * 2), ["rank", "symbol", "company", "sector", "mom_pct", "close",
+                                                          "above_dma_pct", "from_high_pct"], names, "mom_prov")
+    with st.expander(f"Full ranking on {v['as_of']:%d %b} ({len(v['ranked'])} stocks qualified)"):
+        _mom_table(v["ranked"], ["rank", "symbol", "company", "sector", "mom_pct", "close", "above_dma_pct",
+                                 "from_high_pct"], names, "mom_all")
+
+    # ---- paper trading
+    st.subheader("Paper trading")
+    if not state:
+        st.write("Follow the rule on paper with real prices, without risking money. The paper portfolio is formed "
+                 "at the next month-end close and bought at the next open, so every result is a true forward test. "
+                 "Each month it does exactly what the list says.")
+        if st.button("Start paper trading", type="primary"):
+            paper.start(S, panel.dates[-1])
+            st.cache_resource.clear()
+            st.rerun()
+    elif res is None:
+        st.info(f"Paper trading started {pd.Timestamp(state['created']):%d %b %Y}. The first paper portfolio is "
+                f"formed at the close on about {ms.next_month_end(panel.dates[-1]):%d %b %Y} and bought at the next "
+                "open; results appear here after that.")
+    else:
+        bn = S["benchmark"]["index_name"]
+        first_trade = res["log"][0]["trade_day"] if res["log"] else None
+        if first_trade is None:
+            st.info(f"Paper portfolio formed at the {first:%d %b %Y} close; it is bought at the next open. "
+                    f"Planned buys: {', '.join(res['pending']['target'])}.")
+        else:
+            if res["dd_now_pct"] >= pr["drawdown_warn_pct"]:
+                st.error(f"The paper portfolio is **{res['dd_now_pct']:.1f}% below its peak**, past the "
+                         f"{pr['drawdown_warn_pct']:.0f}% warning level. In testing, falls like this happened and "
+                         "recovered, but not always quickly. This is what real money would have felt like.", icon="🔻")
+            c = st.columns(4)
+            pnl = res["equity"].iat[-1] - pr["capital"]
+            c[0].metric("Paper P/L", _money(pnl), f"{res['ret_pct']:+.1f}% of capital", delta_color="off")
+            if res.get("bench_ret_pct") is not None:
+                c[1].metric(f"{bn}, same days", f"{res['bench_ret_pct']:+.1f}%",
+                            f"{res['ret_pct'] - res['bench_ret_pct']:+.1f} pts vs the index", delta_color="off")
+            c[2].metric("Below peak now", f"{res['dd_now_pct']:.1f}%")
+            c[3].metric("Worst fall so far", f"{res['max_dd_pct']:.1f}%",
+                        f"index: {res['bench_max_dd_pct']:.1f}%" if res.get("bench_max_dd_pct") is not None else None,
+                        delta_color="off")
+            st.caption(f"Since the open on {first_trade:%d %b %Y}. Value after brokerage, taxes and "
+                       f"{S['backtest']['slippage_bps']} bps slippage per side; open positions as if sold at the "
+                       f"latest close. Slots stay at {_money(pr['slot_value'])} (profits aren't reinvested). The "
+                       f"index line is {_money(pr['capital'])} put into the {bn} at the same start (no dividends).")
+            _mom_curve(res, "Paper portfolio vs the index")
+            st.markdown("**Paper holdings**")
+            if len(res["holdings"]):
+                _mom_table(res["holdings"], ["symbol", "entry_date", "entry", "qty", "price", "value", "pnl",
+                                             "ret_pct"], names, "mom_hold")
+            if res["pending"] is not None:
+                ch = ms.changes(res["pending"]["target"], res["next_holdings"])
+                st.caption(f"At the next open: buy {', '.join(ch['buy']) or 'nothing'}; sell "
+                           f"{', '.join(ch['sell']) or 'nothing'}.")
+            with st.expander("Each rebalance: what was bought, sold and kept"):
+                st.dataframe(pd.DataFrame([{"Ranked on": e["signal_day"].date(), "Traded": e["trade_day"].date(),
+                                            "Bought": ", ".join(e["buy"]), "Sold": ", ".join(e["sell"]),
+                                            "Kept": ", ".join(e["keep"]),
+                                            "Skipped (no open price)": ", ".join(e["skipped"])}
+                                           for e in reversed(res["log"])]), hide_index=True, width="stretch")
+            if len(res["trades"]):
+                with st.expander(f"Sold positions ({len(res['trades'])})"):
+                    _mom_table(res["trades"].sort_values("exit_date", ascending=False),
+                               ["symbol", "entry_date", "entry", "exit_date", "exit", "qty", "pnl", "ret_pct"],
+                               names, "mom_sold")
+        with st.expander("Stop paper trading"):
+            st.write("This deletes the start date; the tracker starts again from the next month-end if you restart.")
+            if st.button("Stop and reset", type="secondary"):
+                paper.stop(S)
+                st.cache_resource.clear()
+                st.rerun()
+        st.caption(f"Start saved in {paper.path(S)}.")
+
+    # ---- past record
+    with st.expander("How the rule did in the past (on all stored history)"):
+        st.write("The same rule and code as the paper tracker, run over the stored history. Loading every stock "
+                 "takes a minute the first time.")
+        if st.button("Show the past record") or st.session_state.get("mom_hist"):
+            st.session_state["mom_hist"] = True
+            hs = S["momentum"].get("history_start")
+            got_h = load_momentum(str(hs) if hs else None)
+            if got_h:
+                ph, bh = got_h
+                ends = [d for d in ms.month_ends(ph.dates) if len(ms.ranking(ph, d)) >= pr["top_n"]]
+                if not ends:
+                    st.write("Not enough history.")
+                else:
+                    h = ms.simulate(ph, bh, pr, S["costs"], ends[0])
+                    c = st.columns(4)
+                    c[0].metric("Per year", f"{h['ret_pct_yr']:+.1f}%" if h.get("ret_pct_yr") is not None else "n/a",
+                                "% of capital, not compounded", delta_color="off")
+                    if h.get("bench_ret_pct_yr") is not None:
+                        c[1].metric(f"{S['benchmark']['index_name']} per year", f"{h['bench_ret_pct_yr']:+.1f}%")
+                    c[2].metric("Worst fall", f"{h['max_dd_pct']:.1f}%")
+                    if h.get("bench_max_dd_pct") is not None:
+                        c[3].metric("Index worst fall", f"{h['bench_max_dd_pct']:.1f}%")
+                    _mom_curve(h, f"From {ends[0]:%b %Y}", "Momentum rule (backtest)")
+                    y = ms.yearly(h["equity"], bh, pr["capital"])
+                    st.dataframe(y.rename(columns={"year": "Year", "pnl_pct_of_capital": "P/L % of capital",
+                                                   "nifty500_pct": f"{S['benchmark']['index_name']} %",
+                                                   "worst_fall_pct": "Worst fall in year %"}).round(1),
+                                 hide_index=True, width="stretch")
+                    st.caption("Backtest, not a promise. Stocks are those in the top by turnover at the time, "
+                               "including ones since delisted. Index excludes dividends.")
+    st.caption(DISCLAIMER)
+
+
 def page_alerts(_ov):
     st.header("Alerts and daily runs")
     a = S["alerts"]
@@ -1353,6 +1576,7 @@ def page_settings(_ov):
 
 
 PAGES = {"Trade plans": page_plans, "My trades": page_trades, "Track record": page_track,
+         "Momentum": page_momentum,
          "Scanner": page_scanner, "Sectors": page_sectors,
          "Stock chart": page_chart, "Fundamentals": page_fundamentals,
          "Smart money": page_smart_money, "Backtest": page_backtest,
@@ -1374,6 +1598,7 @@ with st.sidebar:
                        f"{ {'ok': '✅ ok', 'partial': '⚠️ partial', 'failed': '❌ failed'}.get(r0['status'], r0['status']) }")
     if st.button("Reload data"):
         st.cache_data.clear()
+        st.cache_resource.clear()
         st.rerun()
     st.caption("Phase 5 · scanner, trade plans, sectors, scenarios, alerts, backtest, fundamentals, smart money")
 

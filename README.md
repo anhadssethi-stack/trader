@@ -571,6 +571,24 @@ the Nifty 500. Under `backtest.min_trades_reliable` (30) finished plans it says 
 that few results can easily be luck. Plans still running are listed at the latest close and kept out
 of the totals. The daily report gets a one-line summary under "Track record".
 
+### Momentum: a monthly top-10 list to paper-trade (`momentum` in settings.yaml)
+
+A separate strategy from the daily trade plans, from research round 4. At each month-end the **Momentum** page ranks
+the stocks in the top 500 by turnover that day that close above their 200 DMA (and pass the backtest's liquidity
+filters) by their 12-month return ignoring the latest month (12-1 momentum). Hold the top 10, one equal slot each
+(₹5L on ₹50L, never above `profile.max_position_pct`), from the next day's open until the next month-end. No stop.
+
+- **The list**: this month's top 10 with BUY / KEEP, and what to SELL, compared with your paper holdings (or last
+  month's list before you start). A provisional view shows who would come in or go out if the month ended today.
+- **Paper trading**: press *Start paper trading*. The paper portfolio is formed at the next month-end close and
+  bought at the next open, so results are a true forward test. Value is after costs and slippage, against the
+  Nifty 500 over the same days, with the current and worst fall. Only the start date is saved
+  (data/momentum_paper.yaml); everything else is worked out from prices with the fixed rule.
+- **Past record**: the same code over all stored history, year by year.
+- **Drawdowns**: in research the rule fell 42% (before Nov 2023) and 31% (after) from its peak. The page warns
+  in red, and again when the paper portfolio is `drawdown_warn_pct` below its peak.
+- CLI: `python -m nse_research.cli momentum` prints the list.
+
 ### Forward view: bull / base / bear scenarios
 
 **These are scenarios, not predictions.** They show a range the stock's own history and its
@@ -630,12 +648,14 @@ nse_research/
   smartmoney/pipeline.py      daily deals/flows, weekly filings
   sectors/rotation.py         sector index, RS, RS momentum, quadrants, breadth
   plans/trade_plan.py         BUY/SELL/AVOID, entry, stop, targets, sizing, ₹ P/L, history
+  momentum/strategy.py        monthly 12-1 momentum top 10: ranking, rebalance changes, simulation
+  momentum/paper.py           paper-trading start date (data/momentum_paper.yaml)
   scenarios/forward.py        bull/base/bear scenarios: trend view and earnings/valuation view
   alerts/rules.py             alert rules (new signals, price levels, sector turns, deals, run problems)
   alerts/notify.py            macOS notification, email and Telegram digests
   automation/daily.py         the daily run: every step timed, logged, and kept going on failure
   automation/report.py        the daily Markdown report
-app/streamlit_app.py          dashboard: Scanner, Trade plans, Sectors, Stock chart, Fundamentals, Smart money, Backtest, Alerts, Data health, Settings
+app/streamlit_app.py          dashboard: Scanner, Trade plans, Momentum, Sectors, Stock chart, Fundamentals, Smart money, Backtest, Alerts, Data health, Settings
 scripts/                      daily run + macOS launchd installer
 tests/                        pytest suite
 ```
