@@ -20,7 +20,7 @@ from email.message import EmailMessage
 import requests
 
 log = logging.getLogger(__name__)
-ORDER = ["run_problem", "new_signal", "price_level", "investor_deal", "sector_turn"]
+ORDER = ["trade_exit", "run_problem", "new_signal", "price_level", "investor_deal", "sector_turn"]
 
 
 def digest(alerts: list[dict], day, max_items: int = 50) -> tuple[str, str]:

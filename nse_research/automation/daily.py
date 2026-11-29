@@ -90,6 +90,19 @@ def _raw_closes(store, symbols: list[str], series: list[str] | str) -> pd.DataFr
     return pd.DataFrame(out, columns=["symbol", "close", "prev_close"])
 
 
+def _last_bars(store, symbols: list[str], series) -> dict:
+    """Latest day's raw close / high / low per symbol, for exit alerts on your trades."""
+    ser = [series] if isinstance(series, str) else list(series)
+    ph, sp = ",".join("?" * len(symbols)), ",".join("?" * len(ser))
+    df = store.q(f"""SELECT symbol, close, high, low FROM (
+                       SELECT symbol, close, high, low,
+                              row_number() OVER (PARTITION BY symbol ORDER BY date DESC) rn
+                       FROM prices WHERE symbol IN ({ph}) AND series IN ({sp})) WHERE rn = 1""",
+                 [*symbols, *ser])
+    return {r["symbol"]: {"close": float(r["close"]), "high": float(r["high"]), "low": float(r["low"])}
+            for r in df.to_dict("records")}
+
+
 def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
               send: bool = True) -> DailyRun:
     """fetch=False skips every network step (prices, deals, filings, fundamentals): useful to
@@ -194,6 +207,20 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
     step("trade plans", plans, needs=("scan",))
 
     # ------------------------------------------------------------------ alerts, report, notify
+    def trade_exit_alerts():
+        from ..portfolio import trades as tj
+        book = tj.load(settings)
+        opn = sorted({t["symbol"] for t in book if t["status"] == "open"})
+        if not opn:
+            return []
+        bars = _last_bars(store, opn, settings["universe"]["series"])
+        plans_today = [p.to_dict() for p in run.plans] if ctx.get("ok:trade plans") else []
+        out = tj.check_exits(book, bars, plans_today, settings["costs"],
+                             settings["profile"].get("holding_days_max"), run.price_day or now.date())
+        if out:
+            tj.save(settings, book)
+        return out
+
     def make_alerts():
         from ..smartmoney.tracker import recent_deals
         al: list[dict] = []
@@ -203,6 +230,7 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         if wl:
             syms = sorted({str(w["symbol"]).upper() for w in wl})
             al += rules.price_levels(wl, _raw_closes(store, syms, settings["universe"]["series"]))
+        al += trade_exit_alerts()
         if run.sectors is not None:
             al += rules.sector_turns(run.sectors)
         if run.price_day:

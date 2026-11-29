@@ -170,7 +170,8 @@ trade_plan:
 
 alerts:
   # Which alerts to raise after each daily run (see nse_research/alerts/rules.py)
-  kinds: {new_signal: true, price_level: true, sector_turn: true, investor_deal: true, run_problem: true}
+  kinds: {new_signal: true, price_level: true, sector_turn: true, investor_deal: true, run_problem: true,
+          trade_exit: true}
   channels: {macos: true, email: false, telegram: false}
   max_items: 50                 # per digest; the rest are on the Alerts page
   # Price alerts on stocks you watch. Raw closing prices, as on your broker's screen. Example:
