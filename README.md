@@ -309,7 +309,7 @@ All numbers below are in `config/settings.yaml` under `backtest:` and `costs:`.
   only. Only trades that had closed before the year began are used for picking.
   Out-of-sample and walk-forward cover **different years** (walk-forward starts once 3 years
   of history exist, out-of-sample is only the last 30%), so they can disagree. The column
-  `wf_fixed_expectancy_r` ("Same years, fixed stop/target") shows the default 2 ATR / 2R over the
+  `wf_fixed_expectancy_r` ("Same years, fixed stop/target") shows the default stop/target (3 ATR / 2R) over the
   walk-forward years: if walk-forward is much better than that, the gain came from re-picking
   the stop and target (usually the wider 3 ATR stop); if they are close, those years were simply better.
 - Results by year, by exit reason, and the full trade list (CSV download).
@@ -453,7 +453,7 @@ of zero.
 stale data, or a stop that differs from the backtest's.
 
 **About your sizing settings.** With 2% risk (₹1,00,000) and a 10% cap (₹5,00,000), the cap binds
-whenever the stop is less than 20% away, which is nearly always for a 2 ATR stop. So most plans
+whenever the stop is less than 20% away, which is nearly always for a 3 ATR stop. So most plans
 show "Size capped", and the actual risk is around 0.3–0.6% of capital. That is the cap doing its
 job. Raise `max_position_pct` only if you want risk to reach the 2%.
 

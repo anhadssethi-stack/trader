@@ -303,3 +303,11 @@ def test_tiny_atr_stocks_are_not_traded(cfg, settings):
                       "atr": [0.05, 5.0, 20.0], "atr_pct": [0.005, 0.5, 2.0], "turnover_avg_cr": [50.0] * 3,
                       f"dma{max(cfg['dma_periods'])}": [1000.0] * 3})
     assert _eligible(d, settings["backtest"], cfg).tolist() == [False, True, True]
+
+
+def test_default_stop_is_3_atr():
+    """Research round 1 (research/README.md): 3 ATR beat 2 ATR in- and out-of-sample on every long setup."""
+    from nse_research.settings import DEFAULT_PATH, load_settings
+    s = load_settings(DEFAULT_PATH)
+    assert s["backtest"]["stop_atr"] == 3.0
+    assert s["trade_plan"]["stop_atr"] is None          # plans follow the backtest's stop

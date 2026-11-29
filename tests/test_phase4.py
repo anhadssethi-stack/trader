@@ -189,7 +189,7 @@ def test_avoid_red_flags_and_sector_warning(settings):
 
 def test_structure_stop(tmp_path):
     s = load_settings(overrides={"data": {"db_path": str(tmp_path / "t.duckdb")},
-                                 "trade_plan": {"stop_method": "structure"}})
+                                 "trade_plan": {"stop_method": "structure"}, "backtest": {"stop_atr": 2.0}})
     p = build_plan(_row(support=95.0), s, _bt())   # 95 - 0.25×2 = 94.5, 2.75 ATR away
     assert p.stop_method == "structure" and p.stop == pytest.approx(94.5)
     assert p.alt_stop == pytest.approx(96.0)
