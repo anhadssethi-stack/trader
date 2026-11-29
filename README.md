@@ -493,10 +493,17 @@ stored data, with no downloads and no notifications (`--no-send`).
 | Kind | Fires when |
 |---|---|
 | new_signal | a stock has a BUY or SELL plan that it didn't have on the previous plan day |
-| price_level | a stock on your `alerts.watchlist` closes above / below your level (on the day it crosses) |
+| price_level | a stock on your watch list closes above / below your level (on the day it crosses) |
 | sector_turn | a sector moves into Leading or Improving, or out of Leading |
 | investor_deal | a bulk/block deal by a name on `smart_money.investors` |
 | run_problem | a step of the daily run failed, or prices are older than the last trading day |
+
+**Watch list.** Add price alerts on the dashboard's Alerts page: pick a stock, an "above"
+and/or "below" price and an optional note. Or press **Watch this plan** on a BUY/SELL trade
+plan to watch its stop and target 1. The list is saved in `data/watchlist.yaml`, next to the
+database and out of git. Adding a stock again replaces its levels. Entries under
+`alerts.watchlist` in `settings.local.yaml` still work too. Levels are actual closing prices,
+as your broker shows them, not split-adjusted ones.
 
 Each alert is stored once per day, so rerunning the day doesn't send it twice. Channels:
 
