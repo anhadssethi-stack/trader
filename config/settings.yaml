@@ -168,6 +168,36 @@ trade_plan:
   avoid_red_flags: 3            # AVOID a long with at least this many fundamental red flags (0 = never)
   max_turnover_pct: 5.0         # warn if the position is more than this % of the stock's 20-day average daily turnover
 
+alerts:
+  # Which alerts to raise after each daily run (see nse_research/alerts/rules.py)
+  kinds: {new_signal: true, price_level: true, sector_turn: true, investor_deal: true, run_problem: true}
+  channels: {macos: true, email: false, telegram: false}
+  max_items: 50                 # per digest; the rest are on the Alerts page
+  # Price alerts on stocks you watch. Raw closing prices, as on your broker's screen. Example:
+  #   - {symbol: RELIANCE, above: 3100, below: 2800, note: "breakout / support"}
+  watchlist: []
+  email:                        # e.g. Gmail: smtp.gmail.com, port 587, and a Google "app password"
+    smtp_host: ""
+    smtp_port: 587
+    user: ""
+    to: ""
+    password_env: NSE_ALERT_SMTP_PASSWORD   # name of the environment variable holding the password
+  telegram:                     # make a bot with @BotFather, then message it once to get your chat id
+    chat_id: ""
+    token_env: NSE_ALERT_TELEGRAM_TOKEN
+
+daily:
+  report_dir: data/reports      # one Markdown report per run
+  keep_going: true              # a failed step is logged and alerted; the steps after it still run
+
+scenarios:                      # forward view: bull/base/bear SCENARIOS, not predictions
+  horizon_days: 63              # trend view: next ~3 months of trading days
+  min_samples: 250              # fewer past days in today's trend state than this → use all days
+  growth_spread_pp: 10          # valuation view: bull/bear EPS growth = base ± this many points
+  growth_floor_pct: -30         # EPS growth is clipped to this range
+  growth_cap_pct: 40
+  pe_change_pct: 15             # P/E move in bull/bear when there is no sector median
+
 costs:                          # Indian rates as of 2025. Check against your broker's contract note.
   delivery:                     # long trades (cash delivery)
     brokerage_pct: 0.03         # per order; many discount brokers charge 0 for delivery

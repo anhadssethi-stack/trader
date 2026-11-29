@@ -120,6 +120,12 @@ def compute(closes: pd.DataFrame, sectors: pd.Series, bench: pd.Series, cfg: dic
             row[f"breadth_{n}_then"] = (float(g[f"above_{n}_then"].mean() * 100)
                                         if g[f"above_{n}_then"].notna().any() else np.nan)
         row["quadrant"] = quadrant(rs_now, row["rs_momentum"])
+        # yesterday's quadrant, so a daily alert can say when a sector changes quadrant
+        if len(rs_hist) > n_mom + 1:
+            rp = rs_hist[sec].iloc[-2]
+            row["quadrant_prev"] = quadrant(rp, rp - rs_hist[sec].iloc[-2 - n_mom])
+        else:
+            row["quadrant_prev"] = None
         rows.append(row)
     t = pd.DataFrame(rows)
     t = t.sort_values("rs_rank_now", ascending=False, na_position="last").reset_index(drop=True)

@@ -11,8 +11,8 @@ Built in phases, and each phase is confirmed before the next one starts:
 | 1 | Data layer, technical scanner on Nifty 500, dashboard | done |
 | 2 | Backtest engine and win-rate statistics | done |
 | 3 | Fundamentals and smart-money tracker | done |
-| 4 | Sector rotation, trade plans, position sizing | **this release** |
-| 5 | Automation, alerts, forward scenarios | not started |
+| 4 | Sector rotation, trade plans, position sizing | done |
+| 5 | Automation, alerts, forward scenarios | **this release** |
 
 ---
 
@@ -78,7 +78,8 @@ python -m nse_research.cli update --since 2016-01-01
 ```
 
 This installs a launchd job that runs `daily` at **19:45, Monday to Friday**, by your Mac's
-clock. If your Mac isn't set to India time, edit `HOUR`/`MINUTE` in the script first. If the Mac
+clock. Each run updates prices, scans, refreshes deals, filings and fundamentals, ranks sectors,
+builds the trade plans, raises alerts and writes a report (section 4e). If your Mac isn't set to India time, edit `HOUR`/`MINUTE` in the script first. If the Mac
 is asleep at 19:45, the job runs when it wakes up. Logs are in `data/logs/daily.log`. To test it
 now: `launchctl start com.nseresearch.daily`.
 
@@ -461,6 +462,87 @@ python -m nse_research.cli plans            # BUY and SELL plans from the latest
 python -m nse_research.cli plans --all      # include AVOID, with the reasons
 ```
 
+## 4e. Daily automation, alerts and forward scenarios (Phase 5)
+
+### The daily run (`python -m nse_research.cli daily`)
+
+One after-close run, in this order. Each step is timed, and its outcome is saved in the `runs`
+table and shown on the **Alerts** page:
+
+| Step | What it does |
+|---|---|
+| prices | today's bhavcopy, delivery and index closes (NSE, Yahoo fallback) |
+| scan | the technical scanner and today's backtested setups |
+| deals and flows | bulk/block deals and FII/DII flows |
+| shareholding, fundamentals | up to 100 stale stocks each (`smart_money.daily_limit`) |
+| sectors | sector rotation table |
+| trade plans | BUY/SELL/AVOID plans, saved per day so the next run can see what is new |
+| alerts | the alert rules below |
+| report | `data/reports/YYYY-MM-DD.md`: run steps, alerts, BUY/SELL plans with their scenarios, rising sectors |
+| notify | sends the new alerts on the channels you switched on |
+
+If a step fails, the run carries on (`daily.keep_going`). Steps that need the failed one are
+marked "skipped", and the failure becomes an alert. `daily --no-fetch` reruns everything from
+stored data, with no downloads and no notifications (`--no-send`).
+
+### Alerts (`alerts` in settings.yaml)
+
+| Kind | Fires when |
+|---|---|
+| new_signal | a stock has a BUY or SELL plan that it didn't have on the previous plan day |
+| price_level | a stock on your `alerts.watchlist` closes above / below your level (on the day it crosses) |
+| sector_turn | a sector moves into Leading or Improving, or out of Leading |
+| investor_deal | a bulk/block deal by a name on `smart_money.investors` |
+| run_problem | a step of the daily run failed, or prices are older than the last trading day |
+
+Each alert is stored once per day, so rerunning the day doesn't send it twice. Channels:
+
+- **macos** (on by default): a notification in Notification Centre. Allow notifications for
+  "Script Editor" in System Settings → Notifications if none appear.
+- **email** (off by default): one digest per run via SMTP. With Gmail, create an "app password"
+  (Google Account → Security → 2-Step Verification → App passwords), then in
+  `config/settings.local.yaml` (not in git):
+
+  ```yaml
+  alerts:
+    channels: {macos: true, email: true}
+    email: {smtp_host: smtp.gmail.com, smtp_port: 587, user: you@gmail.com, to: you@gmail.com}
+  ```
+
+  Then put the password in the environment the daily job sees, by adding
+  `export NSE_ALERT_SMTP_PASSWORD='xxxx xxxx xxxx xxxx'` to `scripts/run_daily.env`. That file
+  is git-ignored and `run_daily.sh` reads it.
+- **telegram** (off by default): create a bot with @BotFather, send it one message, then set
+  `alerts.telegram.chat_id` and `NSE_ALERT_TELEGRAM_TOKEN` the same way.
+
+Test with `python -m nse_research.cli alerts --test`, or the button on the Alerts page.
+
+### Forward view: bull / base / bear scenarios
+
+**These are scenarios, not predictions.** They show a range the stock's own history and its
+reported numbers make plausible. They don't say which case will happen. Two separate views,
+each with its arithmetic shown (`scenarios` in settings.yaml):
+
+1. **Trend view, next 63 trading days.** Take every past day when the stock was in the same
+   trend state as today (uptrend: close above its 200 DMA and 50 DMA above the 200; downtrend:
+   both below; otherwise mixed). Look at its return over the following 63 days. Bear = 25th
+   percentile, base = median, bull = 75th percentile, so half of those periods ended between
+   bear and bull. With fewer than 250 matching days, all days are used and the view says so. The
+   windows overlap, so the page also shows how many separate 63-day periods that is.
+2. **Earnings and valuation view, next 12 months.**
+   Price = today × (1 + EPS growth) × (P/E then ÷ P/E now).
+   - **Base:** EPS grows at the 3-year profit CAGR and the P/E stays the same.
+   - **Bull:** growth is 10 points higher and the P/E moves up to the sector median (if that is higher).
+   - **Bear:** growth is 10 points lower and the P/E moves down to the sector median (if that is lower).
+   - Growth is clipped to −30% … +40%.
+   - Loss-making companies get no valuation view.
+
+They appear on each trade plan, where they also show whether each case ends past the target or
+beyond the stop. They're on the Stock chart page, and in the daily report for BUY and SELL plans.
+The Sectors page has a trend view per sector. It is built from the sector's current members over
+10 years, so it carries survivorship bias. On the command line:
+`python -m nse_research.cli scenarios RELIANCE`.
+
 ## 5. Project layout
 
 ```
@@ -494,7 +576,12 @@ nse_research/
   smartmoney/pipeline.py      daily deals/flows, weekly filings
   sectors/rotation.py         sector index, RS, RS momentum, quadrants, breadth
   plans/trade_plan.py         BUY/SELL/AVOID, entry, stop, targets, sizing, ₹ P/L, history
-app/streamlit_app.py          dashboard: Scanner, Trade plans, Sectors, Stock chart, Fundamentals, Smart money, Backtest, Data health, Settings
+  scenarios/forward.py        bull/base/bear scenarios: trend view and earnings/valuation view
+  alerts/rules.py             alert rules (new signals, price levels, sector turns, deals, run problems)
+  alerts/notify.py            macOS notification, email and Telegram digests
+  automation/daily.py         the daily run: every step timed, logged, and kept going on failure
+  automation/report.py        the daily Markdown report
+app/streamlit_app.py          dashboard: Scanner, Trade plans, Sectors, Stock chart, Fundamentals, Smart money, Backtest, Alerts, Data health, Settings
 scripts/                      daily run + macOS launchd installer
 tests/                        pytest suite
 ```
@@ -555,3 +642,14 @@ delisted stay in the history (useful against survivorship bias in Phase 2).
    then open **Trade plans**. For one BUY, check by hand: stop = close − 2 × ATR,
    T2 = close + 3 × (close − stop), quantity = min(₹1,00,000 ÷ (close − stop), ₹5,00,000 ÷ close).
 4. Every plan shows its reasons, each AVOID shows why, and each hit rate names its number of trades.
+
+## 11. Checking that Phase 5 works
+
+1. `python -m pytest -q` passes.
+2. `python -m nse_research.cli daily --no-fetch` finishes, prints each step with "ok", and writes
+   `data/reports/<latest price day>.md`.
+3. `python -m nse_research.cli alerts --test` shows a Mac notification.
+4. The **Alerts** page shows the run and its alerts, and a trade plan shows its bull / base /
+   bear scenarios with the working.
+5. After the next 19:45 run, `data/logs/daily.log` ends with the step table, and a new report is in
+   `data/reports/`.

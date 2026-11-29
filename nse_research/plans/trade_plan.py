@@ -309,7 +309,7 @@ def build_plan(row: dict | pd.Series, settings, bt_table: pd.DataFrame | None = 
         plan.warnings.append(f"Its sector ({plan.sector}) is {q} against the Nifty 500.")
     if q and side == "short" and q in ("Leading", "Improving"):
         plan.warnings.append(f"Its sector ({plan.sector}) is {q}: shorting against a strong sector.")
-    if q and ((side == "long" and q in ("Leading", "Improving")) or (side == "short" and q in ("Lagging", "Weakening"))):
+    if q and ((side == "long" and q in ("Leading", "Improving")) or (side == "short" and q == "Lagging")):
         plan.reasons.append(f"Sector tailwind: {plan.sector} is {q}.")
     rsi = row.get("rsi")
     if _ok(rsi) and side == "long" and rsi >= settings["scanner"]["rsi_overbought"]:

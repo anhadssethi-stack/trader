@@ -5,7 +5,10 @@
   python -m nse_research.cli update               # fetch missing days from NSE (falls back to Yahoo)
   python -m nse_research.cli update --since 2016-01-01   # full NSE backfill (slow, resumable)
   python -m nse_research.cli scan                 # run the technical scanner
-  python -m nse_research.cli daily                # update + scan (what the scheduler runs)
+  python -m nse_research.cli daily                # the after-close run: update, scan, plans, alerts, report
+  python -m nse_research.cli daily --no-fetch     # same, from stored data only (no downloads, no notifications)
+  python -m nse_research.cli alerts               # recent alerts (--test sends a test alert)
+  python -m nse_research.cli scenarios RELIANCE   # bull/base/bear scenarios for a stock (not predictions)
   python -m nse_research.cli health               # what was fetched, from where, what failed
   python -m nse_research.cli check-data           # look for missed splits / bad prices
   python -m nse_research.cli repair-splits        # adjust splits/bonuses NSE didn't flag (whole history)
@@ -47,7 +50,14 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument("--since", type=date.fromisoformat)
     up.add_argument("--until", type=date.fromisoformat)
     sub.add_parser("scan")
-    sub.add_parser("daily")
+    dl = sub.add_parser("daily")
+    dl.add_argument("--no-fetch", action="store_true", help="use stored data only (no network)")
+    dl.add_argument("--no-send", action="store_true", help="don't send notifications")
+    al = sub.add_parser("alerts")
+    al.add_argument("--test", action="store_true", help="send a test alert on every enabled channel")
+    al.add_argument("--limit", type=int, default=50)
+    sc = sub.add_parser("scenarios")
+    sc.add_argument("symbol")
     sub.add_parser("health")
     sub.add_parser("check-data")
     sub.add_parser("repair-splits")
@@ -89,6 +99,25 @@ def main(argv: list[str] | None = None) -> int:
             if r.trades == 0:
                 print(f"\n{r.setup}: no trades. " + " ".join(warnings_for(r._asdict(), s["backtest"])))
         print(f"\nSaved as run {run_id}. Open the Backtest page in the dashboard for details.")
+        return 0
+
+    if a.cmd == "scenarios":
+        st = _store(s, a.db)
+        from .automation.report import stock_closes
+        from .fundamentals.screen import build_screen
+        from .scenarios.forward import LABEL, stock_view
+        sym = a.symbol.upper()
+        scr = build_screen(s, st)          # all companies, so the sector median P/E has its peers
+        row = scr[scr["symbol"] == sym] if len(scr) else scr
+        fund = row.iloc[0].to_dict() if len(row) else None
+        print(f"{sym}: {LABEL.upper()}.\n")
+        for v in stock_view(stock_closes(s, st, sym), fund, s["scenarios"]):
+            print(f"{v.title}, {v.horizon}:")
+            for c in v.cases:
+                print(f"  {c.name:4s} {c.ret_pct:+6.1f}%  ₹{c.price:,.2f}  {c.note}")
+            for line in v.lines:
+                print(f"  · {line}")
+            print()
         return 0
 
     if a.cmd in ("sectors", "plans"):
@@ -185,22 +214,21 @@ def main(argv: list[str] | None = None) -> int:
             sm.update_shareholding(s, st, nse, syms, srep, force=a.force, limit=a.limit)
             print(srep.summary())
     elif a.cmd == "daily":
-        rep = pipe.update()
-        print(rep.summary())
-        df = run_scan(s, st, pipe.scan_symbols())
-        print(f"Scanned {len(df)} stocks.")
-        # Phase 3: deals + flows every day; fundamentals and filings for a slice of stale stocks
-        from .fundamentals.pipeline import update_fundamentals
-        from .smartmoney import pipeline as sm
-        nse, srep = sm.client(s), sm.SmartReport()
-        sm.update_deals(s, st, nse, srep)
-        sm.update_flows(st, nse, srep)
-        lim = s["smart_money"]["daily_limit"]
-        sm.update_shareholding(s, st, nse, pipe.scan_symbols(), srep, limit=lim)
-        print(srep.summary())
-        print(update_fundamentals(s, st, pipe.scan_symbols(), limit=lim).summary())
-        if rep.errors:
+        from .automation.daily import run_daily
+        run = run_daily(s, st, fetch=not a.no_fetch, send=not a.no_send)
+        print(run.summary())
+        if run.status != "ok":
             return 2  # non-zero so the scheduler log shows something needs a look
+    elif a.cmd == "alerts":
+        from .alerts import notify
+        if a.test:
+            res = notify.send([{"kind": "run_problem", "key": "test", "title": "Test alert from NSE Research",
+                                "detail": "If you can read this, alerts reach you on this channel."}],
+                              date.today(), s["alerts"])
+            print(res or "No alert channel is switched on in settings.yaml (alerts.channels).")
+        else:
+            al = st.alerts(a.limit)
+            print(al[["day", "kind", "title", "detail", "sent"]].to_string(index=False) if len(al) else "No alerts yet.")
     elif a.cmd == "repair-splits":
         gaps = pipe.infer_gap_actions(date(1990, 1, 1))
         print(f"Added {len(gaps)} splits/bonuses that NSE's files did not flag.")

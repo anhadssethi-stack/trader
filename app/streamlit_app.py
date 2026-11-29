@@ -1,4 +1,5 @@
-"""NSE Research dashboard: scanner, trade plans, sectors, charts, fundamentals, smart money, backtests.
+"""NSE Research dashboard: scanner, trade plans, sectors, scenarios, alerts, charts, fundamentals,
+smart money, backtests.
 
 Run:  streamlit run app/streamlit_app.py
 """
@@ -112,6 +113,22 @@ def load_smart_money():
                     flows=s.flows_all(),
                     shp_checked=s.q("SELECT max(value) AS v FROM meta WHERE key LIKE 'shp_checked:%'")["v"].iloc[0])
     return _with_store(f)
+
+
+@st.cache_data(ttl=120)
+def load_runs_alerts():
+    def f(s: Store):
+        try:
+            return s.runs(30), s.alerts(500)
+        except Exception:  # noqa: BLE001 - tables appear after the first Phase 5 daily run
+            return pd.DataFrame(), pd.DataFrame()
+    return _with_store(f)
+
+
+@st.cache_data(ttl=600)
+def load_sector_history(sector: str):
+    from nse_research.scenarios.forward import sector_history
+    return _with_store(lambda s: sector_history(S, s, sector, years=10))
 
 
 @st.cache_data(ttl=300)
@@ -361,7 +378,11 @@ def page_chart(ov):
     st.plotly_chart(fig, width="stretch")
 
     st.subheader("Signals today and why")
-    show_reasons(pd.Series({**summ, "short_possible": meta["short_possible"] if meta is not None else False}))
+    show_reasons(pd.Series({**(meta.to_dict() if meta is not None else {}), **summ, "symbol": sym,
+                            "short_possible": meta["short_possible"] if meta is not None else False}))
+    views = stock_scenarios(sym)
+    if views:
+        show_scenarios(views)
     if "deliv_pct" in d and d["deliv_pct"].notna().any():
         with st.expander("Delivery % history"):
             st.line_chart(d.set_index("date")[["deliv_pct", "deliv_avg"]])
@@ -808,11 +829,59 @@ def page_sectors(ov):
                                         "Close": st.column_config.NumberColumn(format="%.2f"),
                                         "From 1y high %": st.column_config.NumberColumn(format="%.1f")})
 
+    st.subheader("Forward view for a sector")
+    pick = st.selectbox("Sector", t["sector"].tolist(), index=None, placeholder="Choose a sector",
+                        key="sector_scenario")
+    if pick:
+        from nse_research.scenarios.forward import trend_scenarios
+        hist = load_sector_history(pick)
+        if hist is None or hist.empty:
+            st.info("No price history for this sector.")
+        else:
+            show_scenarios([trend_scenarios(hist, S["scenarios"], "sector")])
+            st.caption("The sector index here is built from the sector's current members over 10 years, so it "
+                       "leaves out stocks that have since left the sector or the index (survivorship bias).")
+
 
 def _money(x):
     if x is None or x != x:
         return "n/a"
     return f"-₹{-x:,.0f}" if x < 0 else f"₹{x:,.0f}"
+
+
+def show_scenarios(views, plan=None, key=""):
+    """Bull / base / bear scenario views side by side, each with its arithmetic."""
+    from nse_research.scenarios.forward import LABEL, vs_plan
+    st.markdown(f"**Forward view** · _{LABEL}_")
+    cols = st.columns(len(views))
+    for col, v in zip(cols, views):
+        with col:
+            st.markdown(f"**{v.title}** · {v.horizon}")
+            if not v.available:
+                st.caption(" ".join(v.lines))
+                continue
+            t = pd.DataFrame([{"Case": c.name.capitalize(), "Return": f"{c.ret_pct:+.1f}%",
+                               "Price": f"₹{c.price:,.2f}" if c.price else "n/a", "How": c.note} for c in v.cases])
+            st.dataframe(t if t["How"].astype(bool).any() else t.drop(columns="How"), hide_index=True,
+                         width="stretch")
+            with st.expander("How this was worked out"):
+                st.markdown("\n".join(f"- {x}" for x in v.lines))
+            if plan is not None and v.kind == "trend":
+                for line in vs_plan(v, plan):
+                    st.caption(line)
+
+
+def stock_scenarios(sym: str):
+    from nse_research.scenarios.forward import stock_view
+    px, _, _ = load_symbol(sym)
+    if px is None or px.empty:
+        return []
+    close = px.sort_values("date").drop_duplicates("date", keep="last").set_index("date")["close"]
+    close.index = pd.to_datetime(close.index)
+    fs = load_fundamentals_screen()
+    row = fs[fs["symbol"] == sym] if fs is not None and len(fs) else None
+    fund = row.iloc[0].to_dict() if row is not None and len(row) else None
+    return stock_view(close, fund, S["scenarios"])
 
 
 def show_plan(p):
@@ -863,6 +932,9 @@ def show_plan(p):
     if p.setups:
         st.caption("Setups: " + ", ".join(SB[s].name for s in p.setups if s in SB)
                    + (f" · history from: {SB[p.ref_setup].name}" if p.ref_setup else ""))
+    views = stock_scenarios(p.symbol)
+    if views:
+        show_scenarios(views, plan=p)
 
 
 def page_plans(ov):
@@ -919,6 +991,66 @@ def page_plans(ov):
         show_smart_money_for(pick)
 
 
+def page_alerts(_ov):
+    st.header("Alerts and daily runs")
+    a = S["alerts"]
+    on = [k for k, v in a["channels"].items() if v]
+    st.caption("After each daily run (19:45 on weekdays) the app raises alerts for: new BUY/SELL plans, your "
+               "price levels, sectors changing quadrant, deals by watch-list investors, and failed steps. "
+               f"Channels on: {', '.join(on) or 'none'} (settings.yaml → alerts.channels). Every alert is also "
+               "listed here and in the day's report in data/reports/.")
+    res = load_runs_alerts()
+    runs, alerts = res if res else (pd.DataFrame(), pd.DataFrame())
+    st.subheader("Latest daily run")
+    if runs.empty:
+        st.info("No daily run recorded yet. It runs at 19:45 on weekdays, or run "
+                "`python -m nse_research.cli daily`.")
+    else:
+        r = runs.iloc[0]
+        icon = {"ok": "✅", "partial": "⚠️", "failed": "❌"}.get(r["status"], "")
+        st.markdown(f"{icon} **{r['status']}** · started {pd.Timestamp(r['started']):%d %b %Y %H:%M} · "
+                    f"prices up to {r['price_day']}")
+        st.dataframe(pd.DataFrame(r["steps"]).rename(columns={"name": "Step", "status": "Status",
+                                                               "seconds": "Seconds", "message": "Note"}),
+                     hide_index=True, width="stretch",
+                     column_config={"Seconds": st.column_config.NumberColumn(format="%.1f")})
+        with st.expander("Earlier runs"):
+            st.dataframe(runs[["run_id", "status", "price_day", "started", "finished"]], hide_index=True)
+    st.subheader("Alerts")
+    if alerts.empty:
+        st.write("No alerts yet.")
+    else:
+        kinds = sorted(alerts["kind"].unique())
+        pick = st.multiselect("Kinds", kinds, default=kinds)
+        v = alerts[alerts["kind"].isin(pick)]
+        st.dataframe(v[["day", "kind", "title", "detail", "sent"]], hide_index=True, width="stretch", height=420)
+    st.subheader("Your price alerts")
+    wl = a.get("watchlist") or []
+    if wl:
+        st.dataframe(pd.DataFrame(wl), hide_index=True)
+    else:
+        st.write("None set.")
+    st.caption("Add them to `config/settings.local.yaml` (kept out of git), for example:\n\n"
+               "```yaml\nalerts:\n  watchlist:\n    - {symbol: RELIANCE, above: 3100, below: 2800, note: breakout}\n```\n"
+               "An alert fires on the day the close crosses the level. Email and Telegram are set up in the same "
+               "file (see README, section 4e); passwords and tokens go in environment variables, never in git.")
+    if st.button("Send a test alert"):
+        from nse_research.alerts.notify import send
+        out = send([{"kind": "run_problem", "key": "test", "title": "Test alert from NSE Research",
+                     "detail": "If you can read this, alerts reach you on this channel."}],
+                   pd.Timestamp.today().date(), a)
+        st.write(out or "No channel is switched on (alerts.channels).")
+
+
+def _mask(d):
+    if isinstance(d, dict):
+        return {k: ("•••" if any(w in k.lower() for w in ("password", "token")) and v and not k.endswith("_env")
+                    else _mask(v)) for k, v in d.items()}
+    if isinstance(d, list):
+        return [_mask(x) for x in d]
+    return d
+
+
 def page_settings(_ov):
     st.header("Settings in use")
     st.caption("Edit config/settings.yaml (or create config/settings.local.yaml) and restart the app.")
@@ -928,13 +1060,13 @@ def page_settings(_ov):
     c[1].metric("Risk per trade", f"{p['risk_per_trade_pct']}% = ₹{S.risk_amount:,.0f}")
     c[2].metric("Max in one stock", f"{p['max_position_pct']}% = ₹{S.max_position_value:,.0f}")
     c[3].metric("Shorts", "F&O stocks only" if p["short_requires_fno"] else "allowed")
-    st.json(dict(S), expanded=False)
+    st.json(_mask(dict(S)), expanded=False)
 
 
 PAGES = {"Scanner": page_scanner, "Trade plans": page_plans, "Sectors": page_sectors,
          "Stock chart": page_chart, "Fundamentals": page_fundamentals,
          "Smart money": page_smart_money, "Backtest": page_backtest,
-         "Data health": page_health, "Settings": page_settings}
+         "Alerts": page_alerts, "Data health": page_health, "Settings": page_settings}
 
 if "nav_to" in st.session_state:  # must be set before the radio widget is drawn
     st.session_state["page"] = st.session_state.pop("nav_to")
@@ -945,10 +1077,15 @@ with st.sidebar:
     page = st.radio("Page", list(PAGES), key="page")
     if ov:
         st.caption(f"Database: `{DB.name}`\n\nLatest price day: {ov['last_price']}")
+        ra = load_runs_alerts()
+        if ra and not ra[0].empty:
+            r0 = ra[0].iloc[0]
+            st.caption(f"Last daily run: {pd.Timestamp(r0['started']):%d %b %H:%M}, "
+                       f"{ {'ok': '✅ ok', 'partial': '⚠️ partial', 'failed': '❌ failed'}.get(r0['status'], r0['status']) }")
     if st.button("Reload data"):
         st.cache_data.clear()
         st.rerun()
-    st.caption("Phase 4 · scanner, sectors, trade plans, backtest, fundamentals, smart money")
+    st.caption("Phase 5 · scanner, trade plans, sectors, scenarios, alerts, backtest, fundamentals, smart money")
 
 header(ov)
 if ov is None:
