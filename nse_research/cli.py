@@ -103,8 +103,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "momentum":
+        from .data.store import Store
         from .momentum import strategy as ms
-        st = _store(s, a.db)
+        st = Store(a.db or s.path("db_path"), read_only=True)      # read-only: safe while the daily job runs
         pr = ms.params(s)
         panel = ms.load_panel(st, s, str((pd.Timestamp.today() - pd.Timedelta(days=75)).date()))
         v = ms.current(panel, pr) if not panel.C.empty else {"as_of": None}
