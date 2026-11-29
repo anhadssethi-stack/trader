@@ -168,6 +168,20 @@ trade_plan:
   avoid_red_flags: 3            # AVOID a long with at least this many fundamental red flags (0 = never)
   max_turnover_pct: 5.0         # warn if the position is more than this % of the stock's 20-day average daily turnover
 
+momentum:                       # Momentum page: monthly top-10 by 12-month return (research round 4). Paper-trade first.
+  top_n: 10                     # stocks held at a time
+  lookback_days: 252            # 12-month return (trading days) ...
+  skip_days: 21                 # ... ignoring the latest month ("12-1 momentum")
+  trend_dma: 200                # only stocks closing above this DMA qualify
+  universe_top_n: null          # null = backtest.top_n: the top 500 by 20-day turnover that day (a stand-in for the Nifty 500)
+                                # backtest.min_price, min_avg_turnover_cr and min_atr_pct also apply, as in the research
+  keep_while_rank: null         # null = hold exactly the top 10 each month. e.g. 20 = keep a holding while it's still in
+                                # the top 20 (same return in research, fewer trades)
+  capital: null                 # null = profile.capital
+  slot_pct: null                # % of capital per stock; null = 100 / top_n (₹5L each on ₹50L), never above profile.max_position_pct
+  drawdown_warn_pct: 30         # red warning when the paper portfolio is this far below its peak
+  history_start: null           # "How the rule did in the past" starts here (YYYY-MM-DD); null = all stored history
+
 alerts:
   # Which alerts to raise after each daily run (see nse_research/alerts/rules.py)
   kinds: {new_signal: true, price_level: true, sector_turn: true, investor_deal: true, run_problem: true,
