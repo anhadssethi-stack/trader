@@ -262,7 +262,7 @@ def build_plan(row: dict | pd.Series, settings, bt_table: pd.DataFrame | None = 
         if share > tp["max_turnover_pct"]:
             plan.warnings.append(f"The position is {share:.1f}% of the stock's 20-day average daily turnover "
                                  f"(₹{float(turn):,.1f} Cr): entering and exiting may move the price.")
-    if side == "short":
+    if side == "short" and row.get("short_possible", False):
         plan.warnings.append("Stock futures trade in fixed lots: round the quantity to a whole number of lots, "
                              "which changes the risk. Futures basis and rollover are not included.")
 

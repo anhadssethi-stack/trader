@@ -159,8 +159,10 @@ def test_avoid_short_not_in_fo(settings):
     p = build_plan(_row(setups_today=["S_breakdown_long"], short_possible=False, support=80.0),
                    settings, _bt("S_breakdown_long"))
     assert p.signal == "AVOID" and any("not in F&O" in a for a in p.avoid)
+    assert not any("fixed lots" in w for w in p.warnings)
     ok = build_plan(_row(setups_today=["S_breakdown_long"], support=80.0), settings, _bt("S_breakdown_long"))
     assert ok.signal == "SELL" and ok.stop == pytest.approx(104) and ok.t1.price == pytest.approx(92)
+    assert any("fixed lots" in w for w in ok.warnings)
 
 
 def test_avoid_conflict_and_no_setup(settings):
