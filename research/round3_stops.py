@@ -207,7 +207,7 @@ def stats(t, s):
     if t.empty:
         return {"trades": 0}
     t = t.sort_values("exit_date")
-    _, pf = portfolio_curve(t.assign(exit_reason="x"), s)
+    _, pf = portfolio_curve(t.assign(exit_reason="target"), s)
     return {"trades": len(t), "avg_r": t.r.mean(), "se_r": t.r.std() / np.sqrt(len(t)),
             "win_pct": (t.r > 0).mean() * 100, "avg_pnl": t.net_pnl.mean(),
             "avg_stop_atr": t.stop_atr.median(), "avg_days": t.days.mean(), "capped_pct": t.capped.mean() * 100,

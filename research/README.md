@@ -60,3 +60,28 @@ Pooled longs, avg R after costs:
 - Outcome: trade_plan.min_room_r 1.0 -> 1.5 for longs (min_room_r_short stays 1.0). Targets stay 2R/3R.
 - Caveat: each variant gates one-trade-per-symbol separately, so a skipped signal does not block a later one; the skip
   variants therefore take some trades the fixed-2R run never took.
+
+# Round 3 (2026-11-29): stop-loss methods, with and without the 1.5R skip rule
+
+Script: research/round3_stops.py (read-only). Target 2R of each variant's own stop, except trail (no target).
+Pooled longs, avg R after costs (OOS = entries from 2023-11-17):
+
+| Stop | No skip IS | No skip OOS | Skip IS | Skip OOS | Skip OOS trades | Median stop (ATR) |
+|---|---|---|---|---|---|---|
+| 3×ATR (current) | +0.196 | -0.031 | +0.203 | **+0.038** | 13,326 | 3.1 |
+| Support - 0.5 ATR | -0.016 | -0.151 | -0.033 | -0.143 | 24,573 | 1.3 |
+| Hybrid (closer of support/3 ATR, min 1.5 ATR) | +0.078 | -0.096 | +0.080 | -0.047 | 17,870 | 1.8 |
+| Per setup (breakout level / 50 DMA - 0.5 ATR) | +0.044 | -0.116 | +0.004 | -0.098 | 19,436 | 1.6 |
+| Breakeven at +1R, then 3 ATR chandelier, no target | +0.141 | -0.078 | +0.137 | -0.015 | 12,425 | 3.1 |
+| Time stop 15 days if +1R not reached | +0.071 | -0.043 | +0.071 | -0.001 | 15,378 | 3.1 |
+| Time stop 20 days | +0.103 | -0.030 | +0.108 | +0.018 | 14,768 | 3.1 |
+
+- Every stop tighter than 3 ATR is worse in both periods: normal noise stops the trades out before they work.
+- Trailing wins more often (46% vs 40% OOS) but gives up the big winners, so it loses on average.
+- Time stops don't help.
+- 3×ATR + skip is the best variant in 6 of 9 long setups OOS. The three exceptions (golden_cross with trail, macd_uptrend
+  with per-setup stop, rsi_50 with 15-day time stop) are the best of 14 tries per setup and not consistent IS, so they
+  are treated as noise.
+- Shorts lose with every stop (OOS -0.15R to -0.43R).
+- Outcome: keep the 3×ATR stop and 2R/3R targets, plus the 1.5R skip rule for longs (round 2).
+- The account-drawdown column in this run's summary is broken (exit_reason label); fixed in the script, R and ₹ unaffected.
