@@ -924,6 +924,12 @@ def show_plan(p):
           f"₹{risk:,.2f} per share = {int(S.risk_amount // risk) if risk else 0:,} shares; "
           f"max position ₹{S.max_position_value:,.0f} ÷ ₹{p.entry:,.2f} = {int(S.max_position_value // p.entry):,}. "
           f"The smaller is used: **{p.qty:,}**.")
+    if p.signal in ("BUY", "SELL") and st.button("👁 Watch this plan", key=f"watch_{p.symbol}",
+                                                   help="Get an alert if it closes beyond the stop or target 1."):
+        from nse_research.alerts import watchlist as wlm
+        e = wlm.add(S, **wlm.plan_levels(p))
+        st.success(f"Watching {p.symbol}: alert above ₹{e['above']:,.2f} or below ₹{e['below']:,.2f}. "
+                   "See or change it on the Alerts page.")
     if p.history:
         st.info("**What happened before** (the backtest of this setup, not a forecast)\n"
                 + "\n".join(f"- {h}" for h in p.history))
@@ -991,6 +997,79 @@ def page_plans(ov):
         show_smart_money_for(pick)
 
 
+@st.cache_data(ttl=300)
+def load_watch_closes():
+    """Every symbol traded on the latest day, with its actual (unadjusted) close."""
+    def f(s: Store):
+        last = s.last_price_date()
+        if last is None:
+            return {}
+        ser = S["universe"]["series"]
+        ser = [ser] if isinstance(ser, str) else list(ser)
+        df = s.q(f"SELECT symbol, max(close) AS close FROM prices WHERE date = ? AND series IN "
+                 f"({','.join('?' * len(ser))}) GROUP BY symbol", [last, *ser])
+        return dict(zip(df["symbol"], df["close"].astype(float)))
+    return _with_store(f) or {}
+
+
+def page_watchlist(ov):
+    from nse_research.alerts import watchlist as wlm
+    st.subheader("Your price alerts (watch list)")
+    st.caption("Pick a stock and a price. After each evening's run you get an alert on the day the closing price "
+               "crosses above or below your level. Prices are the actual closes you see on your broker, "
+               "not split-adjusted ones.")
+    closes = load_watch_closes()
+    mine = wlm.load_file(S)
+    if mine:
+        t = pd.DataFrame(mine)
+        t["last close"] = [closes.get(x) for x in t["symbol"]]
+        def gap(lvl, c):
+            return (lvl / c - 1) * 100 if lvl is not None and lvl == lvl and c else None
+        for k in ("above", "below"):
+            if k not in t:
+                t[k] = None
+            t[f"gap to {k} %"] = [gap(lv, c) for lv, c in zip(t[k], t["last close"])]
+        cols = [c for c in ("symbol", "last close", "above", "gap to above %", "below", "gap to below %",
+                            "note", "added") if c in t]
+        st.dataframe(t[cols], hide_index=True, width="stretch", column_config={
+            c: st.column_config.NumberColumn(format="%.2f") for c in
+            ("last close", "above", "below", "gap to above %", "gap to below %")})
+        drop = st.multiselect("Remove", [x["symbol"] for x in mine], placeholder="Choose stocks to stop watching")
+        if drop and st.button(f"Remove {len(drop)}"):
+            wlm.remove(S, drop)
+            st.success("Removed: " + ", ".join(drop))
+            st.rerun()
+    else:
+        st.write("You aren't watching any stocks yet. Add one below, or press **Watch this plan** on any "
+                 "BUY / SELL trade plan to watch its stop and target 1.")
+    with st.form("add_watch", clear_on_submit=True):
+        c = st.columns([2, 1, 1, 2])
+        syms = sorted(closes) or []
+        sym = c[0].selectbox("Stock", syms, index=None, placeholder="Type to search") if syms else \
+            c[0].text_input("Stock symbol (NSE)", placeholder="e.g. RELIANCE")
+        above = c[1].number_input("Alert if it closes above ₹", min_value=0.0, value=0.0, step=1.0,
+                                  help="Leave at 0 for no 'above' alert.")
+        below = c[2].number_input("Alert if it closes below ₹", min_value=0.0, value=0.0, step=1.0,
+                                  help="Leave at 0 for no 'below' alert.")
+        note = c[3].text_input("Note (optional)", placeholder="e.g. breakout above resistance")
+        if st.form_submit_button("Add to watch list"):
+            try:
+                e = wlm.add(S, sym or "", above or None, below or None, note)
+                last = closes.get(e["symbol"])
+                if closes and e["symbol"] not in closes:
+                    st.warning(f"{e['symbol']} has no price on the latest day, so check the NSE symbol.")
+                st.success(f"Watching {e['symbol']}" + (f" (last close ₹{last:,.2f})" if last else "")
+                           + ". Adding the same stock again replaces its levels.")
+                st.rerun()
+            except ValueError as err:
+                st.error(str(err))
+    other = wlm.from_settings(S)
+    if other:
+        st.caption("Also watched, from settings files (edit those files to change): "
+                   + ", ".join(f"{x['symbol']}" for x in other))
+    st.caption(f"Saved in {wlm.path(S)}.")
+
+
 def page_alerts(_ov):
     st.header("Alerts and daily runs")
     a = S["alerts"]
@@ -1024,16 +1103,7 @@ def page_alerts(_ov):
         pick = st.multiselect("Kinds", kinds, default=kinds)
         v = alerts[alerts["kind"].isin(pick)]
         st.dataframe(v[["day", "kind", "title", "detail", "sent"]], hide_index=True, width="stretch", height=420)
-    st.subheader("Your price alerts")
-    wl = a.get("watchlist") or []
-    if wl:
-        st.dataframe(pd.DataFrame(wl), hide_index=True)
-    else:
-        st.write("None set.")
-    st.caption("Add them to `config/settings.local.yaml` (kept out of git), for example:\n\n"
-               "```yaml\nalerts:\n  watchlist:\n    - {symbol: RELIANCE, above: 3100, below: 2800, note: breakout}\n```\n"
-               "An alert fires on the day the close crosses the level. Email and Telegram are set up in the same "
-               "file (see README, section 4e); passwords and tokens go in environment variables, never in git.")
+    page_watchlist(_ov)
     if st.button("Send a test alert"):
         from nse_research.alerts.notify import send
         out = send([{"kind": "run_problem", "key": "test", "title": "Test alert from NSE Research",

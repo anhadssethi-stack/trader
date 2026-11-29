@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..alerts import notify, rules
+from ..alerts import notify, rules, watchlist
 from ..settings import ROOT
 
 log = logging.getLogger(__name__)
@@ -199,7 +199,7 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         al: list[dict] = []
         if ctx.get("ok:trade plans"):
             al += rules.new_signals([p.to_dict() for p in run.plans], ctx.get("prev_plans", []))
-        wl = acfg.get("watchlist") or []
+        wl = watchlist.load(settings)
         if wl:
             syms = sorted({str(w["symbol"]).upper() for w in wl})
             al += rules.price_levels(wl, _raw_closes(store, syms, settings["universe"]["series"]))
