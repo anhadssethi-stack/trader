@@ -551,6 +551,26 @@ After each daily run a `trade_exit` alert fires, once per trade and event, when:
 These are end-of-day checks on daily highs and lows, not live prices: a stop can be hit
 during the day well before the evening alert, so place a stop order with your broker too.
 
+### Track record: how the app's own plans actually did
+
+The **Track record** page follows every BUY and SELL plan the daily run saved forward on real
+daily prices, whether or not you took it, so you can see if the app is any good before trusting it
+with money. The rules are fixed in advance and the same for every plan (`nse_research/plans/track.py`):
+
+| Step | Rule |
+|---|---|
+| Entry | The next trading day's open, only if it opens inside the entry zone. Otherwise the plan is **not filled** and left out of the results, as the plan tells you to skip it. |
+| Repeats | While a plan for the same stock and direction is still being followed, a repeat signal is not counted again. |
+| Exit | Whichever comes first: the stop, target 1, or the close after `backtest.max_hold_days` (60) trading days. A gap through the stop or target exits at that day's open. If the stop and target are both inside one day's range, the stop is assumed. |
+| R | Move in your favour ÷ (entry − stop). +1R = made what it risked, −1R = hit the stop. |
+| ₹ P/L | The plan's quantity, after brokerage and taxes, before slippage. |
+| vs Nifty 500 | The index's % change over the same days (close before entry to the exit close). |
+
+It shows plans followed, % that made money, average R, total ₹ P/L and the average move against
+the Nifty 500. Under `backtest.min_trades_reliable` (30) finished plans it says **LOW CONFIDENCE**:
+that few results can easily be luck. Plans still running are listed at the latest close and kept out
+of the totals. The daily report gets a one-line summary under "Track record".
+
 ### Forward view: bull / base / bear scenarios
 
 **These are scenarios, not predictions.** They show a range the stock's own history and its

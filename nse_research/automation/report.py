@@ -74,6 +74,15 @@ def write_report(settings, store, run, ctx: dict) -> Path:
         except Exception as e:  # noqa: BLE001
             L.append(f"  - not available: {e}")
         L.append("")
+    L += ["## Track record", ""]
+    try:
+        from ..plans import track
+        L.append(track.summary_text(track.summary(track.load(store, settings),
+                                                  int(settings["backtest"].get("min_trades_reliable", 30)))))
+        L.append("Each past BUY/SELL plan followed forward on real prices (Track record page for the details).")
+    except Exception as e:  # noqa: BLE001
+        L.append(f"Not available: {e}")
+    L.append("")
     sec = run.sectors
     L += ["## Sectors", ""]
     if sec is not None and len(sec):
