@@ -7,4 +7,5 @@ yfinance>=0.2.50
 beautifulsoup4>=4.12        # Screener page parsing (already installed with yfinance)
 streamlit>=1.50
 plotly>=5.22
+pywebview>=5.0; sys_platform == "darwin"   # NSE Research.app window
 pytest>=8.0

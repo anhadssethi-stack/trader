@@ -56,11 +56,14 @@ streamlit run app/streamlit_app.py         # then open http://localhost:8501 in 
 bash scripts/install_mac_app.sh
 ```
 
-This builds **NSE Research.app** in `~/Applications`. Open it from Spotlight or Finder, or drag it
-to the Dock. Each click starts the dashboard in the background if it isn't running already, then
-opens http://localhost:8501 in your browser. It listens on this Mac only (127.0.0.1). The server's
-output goes to `data/logs/dashboard.log`. Stop it with `scripts/stop_dashboard.sh`. If you move the
-project folder, run the install command again.
+This builds **NSE Research.app** in `~/Applications` (add `--system` to put it in `/Applications`).
+Open it from Spotlight (Cmd+Space, "NSE Research") or Finder, or drag it to the Dock. It opens the
+dashboard in **its own window**, not a browser tab (`app/desktop.py`, using pywebview, which the
+install script adds to `.venv`). Each click starts the dashboard server in the background if it
+isn't running already. It listens on this Mac only (127.0.0.1), and its output goes to
+`data/logs/dashboard.log`. Closing the window leaves the server running so the next open is
+instant; stop it with `scripts/stop_dashboard.sh`. If you move the project folder, run the install
+command again.
 
 `backfill-fast` gets you working in minutes. To replace the Yahoo history with NSE's own files
 (more accurate, and includes delivery %), run this overnight. It's slow because NSE has to be
