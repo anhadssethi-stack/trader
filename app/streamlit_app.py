@@ -879,6 +879,10 @@ def page_plans(ov):
         f"Sizing uses capital ₹{p['capital']:,.0f}, risk {p['risk_per_trade_pct']}% per trade (₹{S.risk_amount:,.0f}) "
         f"and at most {p['max_position_pct']}% (₹{S.max_position_value:,.0f}) in one stock. Hit rates are what the "
         "setup did in the backtest, never a probability for this trade.")
+    if "setups_today" not in scan:
+        st.warning(f"The latest scan ({ov['run_date']}) was made before the backtested setups were added, so it "
+                   "has no setups to plan from. Run `python -m nse_research.cli scan` and press Reload data.")
+        return
     plans = load_plans(ov)
     if not plans:
         st.info("No backtested setup fired on the latest day.")

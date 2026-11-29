@@ -113,7 +113,11 @@ def main(argv: list[str] | None = None) -> int:
         from .backtest.stats import setup_summary_table
         from .fundamentals.screen import build_screen
         from .plans.trade_plan import build_plans, plans_table
-        _, scan = st.latest_scan()
+        run_date, scan = st.latest_scan()
+        if scan.empty or "setups_today" not in scan:
+            print(f"The latest stored scan ({run_date}) has no setup data: it was made before the "
+                  "backtested setups were added. Run `python -m nse_research.cli scan` and try again.")
+            return 1
         runs = st.backtest_runs()
         tab = None
         if not runs.empty:
