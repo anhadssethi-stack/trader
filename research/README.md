@@ -85,3 +85,38 @@ Pooled longs, avg R after costs (OOS = entries from 2023-11-17):
 - Shorts lose with every stop (OOS -0.15R to -0.43R).
 - Outcome: keep the 3×ATR stop and 2R/3R targets, plus the 1.5R skip rule for longs (round 2).
 - The account-drawdown column in this run's summary is broken (exit_reason label); fixed in the script, R and ₹ unaffected.
+
+# Round 4 (2026-11-29): signal ranking and a momentum portfolio
+
+Script: research/round4_ranking.py (read-only). One ₹50L account, 10 slots, costs included.
+IS = 2017-02 to 2023-11-17, OOS = 2023-11-17 to 2026-11-27. Each period starts from a fresh ₹50L.
+
+**A. Which signals fill the 10 slots** (3×ATR stop, 2R target). The account takes only about 250 of the 24,000 OOS signals.
+
+| Order | No skip IS %/yr | No skip OOS %/yr (max DD) | With skip OOS %/yr |
+|---|---|---|---|
+| Most liquid first (today) | +2.6 | +8.8 (20%) | -2.2 |
+| Delivery % vs its average | +21.7 | +10.7 (17%) | +1.6 |
+| Combo (RS + volume + delivery) | +21.4 | +9.1 (34%) | -1.6 |
+| Relative strength | +25.2 | -9.3 (57%) | +0.7 |
+| Volume surge | +7.7 | -20.0 (65%) | -2.5 |
+| Random (average of 20) | +11.4 | -5.0 (38%) | +2.7 |
+
+- The ranking result is noisy: RS looks best IS and is among the worst OOS. Only the delivery ranking beat random in both periods.
+- With the skip rule, every order is close to zero OOS. **At account level the PR 13 skip rule doesn't help**; per-trade R improves, but the
+  account picks from a smaller pool.
+
+**B. Momentum, top 10 each month, ₹5L each.** Nifty 500 (price index): IS +19.3%/yr, max DD 38%; OOS +11.9%/yr, max DD 19%.
+
+| Variant | IS %/yr (DD) | OOS %/yr (DD) |
+|---|---|---|
+| 12-1 month momentum | +52.8 (42%) | **+28.7 (31%)** |
+| 12-1, keep while in top 20 | +52.1 (39%) | +28.4 (33%) |
+| 12-1 plus a 3×ATR stop | +50.1 (40%) | +22.0 (34%) |
+| 6-1 month momentum | +48.7 (28%) | +12.6 (36%) |
+| Near 52-week high | +22.4 (23%) | +11.9 (31%) |
+
+- 12-1 momentum beat the index by a wide margin in both periods. It is the strongest result of the four rounds, and it matches the
+  published evidence (NSE runs momentum indices on the same idea). Drawdowns are deep, 31-42%. Stops cut the return.
+- Caveats: returns are simple (no compounding) on a fixed ₹5L per slot; the index excludes dividends (about 1-1.5%/yr); a stock that
+  stops trading is sold at its last close; 2020-21 small/mid-cap boom inflates IS.
