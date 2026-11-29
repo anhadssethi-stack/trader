@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS deals (
     date DATE, symbol VARCHAR, kind VARCHAR, client VARCHAR, side VARCHAR, qty DOUBLE, price DOUBLE,
     source VARCHAR, PRIMARY KEY (date, symbol, kind, client, side, qty, price)
 );
+CREATE TABLE IF NOT EXISTS plans (
+    day DATE, symbol VARCHAR, signal VARCHAR, data JSON, PRIMARY KEY (day, symbol)
+);
+CREATE TABLE IF NOT EXISTS alerts (
+    day DATE, kind VARCHAR, key VARCHAR, symbol VARCHAR, title VARCHAR, detail VARCHAR,
+    created TIMESTAMP, sent VARCHAR, PRIMARY KEY (day, kind, key)
+);
+CREATE TABLE IF NOT EXISTS runs (
+    run_id VARCHAR PRIMARY KEY, started TIMESTAMP, finished TIMESTAMP, status VARCHAR,
+    price_day DATE, steps JSON
+);
 CREATE TABLE IF NOT EXISTS flows (
     date DATE, category VARCHAR, buy_cr DOUBLE, sell_cr DOUBLE, net_cr DOUBLE, source VARCHAR,
     PRIMARY KEY (date, category)
@@ -434,6 +445,60 @@ class Store:
             return None, pd.DataFrame()
         rows = self.q("SELECT data FROM scan_results WHERE run_date = ?", [r])
         return r, pd.DataFrame([json.loads(x) for x in rows["data"]])
+
+    # ------------------------------------------------------------ Phase 5: plans, alerts, runs
+    def save_plans(self, day: date, plans: list[dict]) -> int:
+        self.con.execute("DELETE FROM plans WHERE day = ?", [day])
+        if not plans:
+            return 0
+        rows = pd.DataFrame({"day": day, "symbol": [p["symbol"] for p in plans],
+                             "signal": [p["signal"] for p in plans],
+                             "data": [json.dumps(p, default=str) for p in plans]})
+        return self._upsert("plans", rows)
+
+    def plans_on(self, day: date | None = None) -> tuple[date | None, list[dict]]:
+        """Plans saved for `day` (default: the latest day saved)."""
+        if day is None:
+            day = self.con.execute("SELECT max(day) FROM plans").fetchone()[0]
+        if day is None:
+            return None, []
+        rows = self.q("SELECT data FROM plans WHERE day = ?", [day])
+        return day, [json.loads(x) for x in rows["data"]]
+
+    def plan_days(self) -> list[date]:
+        return [r[0] for r in self.con.execute("SELECT DISTINCT day FROM plans ORDER BY day").fetchall()]
+
+    def add_alerts(self, day: date, alerts: list[dict]) -> list[dict]:
+        """Insert alerts not already stored for that day (same kind + key). Returns the new ones."""
+        if not alerts:
+            return []
+        have = {(r[0], r[1]) for r in self.con.execute(
+            "SELECT kind, key FROM alerts WHERE day = ?", [day]).fetchall()}
+        new = [a for a in alerts if (a["kind"], a["key"]) not in have]
+        if new:
+            df = pd.DataFrame([{"day": day, "kind": a["kind"], "key": a["key"], "symbol": a.get("symbol"),
+                                "title": a["title"], "detail": a.get("detail", ""),
+                                "created": datetime.now(), "sent": ""} for a in new])
+            self._upsert("alerts", df.drop_duplicates(["day", "kind", "key"]))
+        return new
+
+    def mark_sent(self, day: date, keys: list[tuple[str, str]], channels: str) -> None:
+        for kind, key in keys:
+            self.con.execute("UPDATE alerts SET sent = ? WHERE day = ? AND kind = ? AND key = ?",
+                             [channels, day, kind, key])
+
+    def alerts(self, limit: int = 500) -> pd.DataFrame:
+        return self.q("SELECT * FROM alerts ORDER BY day DESC, created DESC LIMIT ?", [limit])
+
+    def save_run(self, run: dict) -> None:
+        df = pd.DataFrame([{**run, "steps": json.dumps(run.get("steps", []), default=str)}])
+        self._upsert("runs", df[["run_id", "started", "finished", "status", "price_day", "steps"]])
+
+    def runs(self, limit: int = 30) -> pd.DataFrame:
+        df = self.q("SELECT * FROM runs ORDER BY started DESC LIMIT ?", [limit])
+        if len(df):
+            df["steps"] = [json.loads(x) if isinstance(x, str) else x for x in df["steps"]]
+        return df
 
     def fetch_log(self, limit: int = 500) -> pd.DataFrame:
         return self.q("SELECT * FROM fetch_log ORDER BY ts DESC LIMIT ?", [limit])
