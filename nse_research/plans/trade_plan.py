@@ -282,7 +282,8 @@ def build_plan(row: dict | pd.Series, settings, bt_table: pd.DataFrame | None = 
                 plan.history.append(s)
         exp, n = st_.get("expectancy_r"), int(st_["trades"])
         if _ok(exp):
-            plan.history.append(f"{SETUP_BY_ID[ref].name}: average result {exp:+.2f}R per trade after costs "
+            ex = f"{exp:+.3f}R (about break-even)" if abs(exp) < 0.005 else f"{exp:+.2f}R"
+            plan.history.append(f"{SETUP_BY_ID[ref].name}: average result {ex} per trade after costs "
                                 f"over {n} trades ({st_.get('confidence', '')}).")
         if tp["avoid_negative_expectancy"]:
             losing = [s for s, v in have.items() if _ok(v.get("expectancy_r")) and v["expectancy_r"] <= 0
