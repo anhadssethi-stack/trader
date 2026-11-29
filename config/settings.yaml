@@ -70,7 +70,7 @@ backtest:
   min_price: 20.0               # skip penny stocks (price on the signal day)
   min_atr_pct: 0.5              # skip if ATR < 0.5% of price (stop would sit inside costs/slippage)
   start_date: null              # null = all stored history
-  stop_atr: 2.0                 # stop = entry ∓ stop_atr × ATR(14) on the signal day
+  stop_atr: 3.0                 # stop = entry ∓ stop_atr × ATR(14) on the signal day (3.0 since 2026-11-29: beat 2.0 in- and out-of-sample, see research/README.md)
   target_r: 2.0                 # target = entry ± target_r × (entry − stop)
   max_hold_days: 60             # time exit at the close after this many trading days
   slippage_bps: 10              # per side, against you (0.10%)

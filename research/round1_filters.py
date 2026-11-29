@@ -272,10 +272,17 @@ def coverage(t: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out).T
 
 
+def _md(df: pd.DataFrame) -> str:
+    try:
+        return df.to_markdown()
+    except ImportError:            # `tabulate` is optional
+        return df.to_string()
+
+
 def markdown(tab: pd.DataFrame, cov: pd.DataFrame, cut, meta: dict) -> str:
     lines = [f"# Research round 1\n", f"Data {meta['data_first']} to {meta['data_last']}, "
              f"{meta['symbols_tested']} stocks. Out-of-sample = entries from {cut.date()} on.\n",
-             "## Data coverage of each filter (share of base3 trades)\n", cov.round(1).to_markdown(), "\n"]
+             "## Data coverage of each filter (share of base3 trades)\n", _md(cov.round(1)), "\n"]
     for g in tab["group"].unique():
         sub = tab[(tab.group == g) & (tab.subset == "all")]
         piv = sub.pivot_table(index="variant", columns="period",
@@ -283,12 +290,12 @@ def markdown(tab: pd.DataFrame, cov: pd.DataFrame, cut, meta: dict) -> str:
         order = [v for v in ["base2", "base3", "+mkt", "+sector", "+mkt+sector", "+funda", "+smart",
                              "+mkt+sector+funda", "+all4"] if v in piv.index]
         piv = piv.reindex(order)
-        lines += [f"## {g}\n", piv.round(3).to_markdown(), "\n"]
+        lines += [f"## {g}\n", _md(piv.round(3)), "\n"]
         lk = tab[(tab.group == g) & (tab.subset != "all")]
         if len(lk):
             p2 = lk.pivot_table(index="variant", columns="period", values=["trades", "avg_r", "hit_pct"],
                                 aggfunc="first")
-            lines += ["Like-for-like (only trades where the data existed):\n", p2.round(3).to_markdown(), "\n"]
+            lines += ["Like-for-like (only trades where the data existed):\n", _md(p2.round(3)), "\n"]
     return "\n".join(lines)
 
 

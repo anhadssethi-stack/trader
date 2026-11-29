@@ -1,0 +1,37 @@
+# Research round 1: wider stop and filters (2026-11-29)
+
+Re-run: `PYTHONPATH=. .venv/bin/python research/round1_filters.py` (read-only; writes data/research/round1/).
+
+Outcome: `backtest.stop_atr` changed from 2.0 to 3.0. The market, sector and smart-money filters were not adopted.
+
+Data: NSE prices 2016-01-01 to 2026-11-27, 1,894 stocks (point-in-time top 500 by turnover, delisted stocks included).
+All results are after costs and slippage. In-sample (IS) = entries before 2023-11-17, out-of-sample (OOS) = after.
+Every threshold was fixed before the run (taken from settings.yaml); nothing was tuned. Database opened read-only.
+
+## Headline (all long setups pooled; avg R per trade, hit rate)
+
+| Variant | IS avg R | OOS avg R | OOS hit rate | OOS trades | Verdict |
+|---|---|---|---|---|---|
+| Today: 2×ATR stop | +0.09 | -0.09 | 33% | 48,170 | |
+| 3×ATR stop | +0.19 | -0.04 | 37% | 37,619 | Better in both periods, in all 9 long setups |
+| 3×ATR + market filter (Nifty 500 above 200 DMA) | +0.16 | -0.08 | 35% | 30,090 | Worse. Longs bought when the market was below its 200 DMA did better (IS +0.51R vs +0.22R; OOS +0.14R vs -0.02R) |
+| 3×ATR + sector Leading/Improving | +0.24 | +0.02 | 40% | 15,079 | Looked good, but it was survivorship bias: like-for-like (only stocks with a sector) the filter adds nothing (OOS +0.017 pass vs +0.017 fail) |
+| 3×ATR + no fundamental red flags (100 stocks with data) | +0.29 | +0.02 | 40% | 18,108 | Small but consistent: trades with a red flag did worse in all 9 setups OOS (pooled about -0.03R OOS, -0.14R IS). Thin data |
+| 3×ATR + promoter/FII buying | +0.34 | -0.12 | 35% | 1,527 | Fails out of sample; small samples |
+
+Shorts lose in every variant (about -0.2R OOS). The market filter makes them much worse (-0.50R).
+
+## Why the sector result was misleading
+Sector labels exist only for today's Nifty 500 members. Those stocks did much better than stocks that later dropped out
+(OOS +0.02R vs -0.17R), so any filter that keeps only them looks good. Comparing like with like removes the gain.
+
+## Per long setup, 3×ATR vs 2×ATR, OOS avg R
+breakout_long -0.075 -> -0.007; breakout_rs -0.066 -> -0.010; breakout_short -0.108 -> -0.049; delivery_up -0.057 -> -0.011;
+golden_cross -0.130 -> -0.065; macd_uptrend -0.086 -> -0.048; rsi_50_uptrend -0.096 -> -0.082; trend_start -0.057 -> -0.005;
+volume_up -0.126 -> -0.064.
+
+## Caveats
+- Fundamental filter only covers 100 stocks with statement history; results assumed public 60 days after quarter end.
+- Shareholding history for FIIs is only 2-14 quarters, so the smart-money test is weak.
+- Filters were applied after the fact to the 3×ATR trade list (a skipped trade does not free the stock for an earlier re-entry).
+- Script: research/round1_filters.py on branch claude/project-thread-24rfxv. Full tables: ~/trader/data/research/round1/.

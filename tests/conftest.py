@@ -12,8 +12,11 @@ from nse_research.settings import load_settings  # noqa: E402
 
 @pytest.fixture
 def settings(tmp_path):
+    # Tests work out price levels by hand for a 2 ATR stop, so they pin it; the shipped
+    # default (settings.yaml) is 3 ATR, checked in test_backtest.py.
     return load_settings(overrides={"data": {"db_path": str(tmp_path / "t.duckdb"),
-                                             "cache_dir": str(tmp_path / "cache")}})
+                                             "cache_dir": str(tmp_path / "cache")},
+                                    "backtest": {"stop_atr": 2.0}})
 
 
 @pytest.fixture
