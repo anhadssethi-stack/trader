@@ -10,8 +10,8 @@ Built in phases, and each phase is confirmed before the next one starts:
 |---|---|---|
 | 1 | Data layer, technical scanner on Nifty 500, dashboard | done |
 | 2 | Backtest engine and win-rate statistics | done |
-| 3 | Fundamentals and smart-money tracker | **this release** |
-| 4 | Sector rotation, trade plans, position sizing | not started |
+| 3 | Fundamentals and smart-money tracker | done |
+| 4 | Sector rotation, trade plans, position sizing | **this release** |
 | 5 | Automation, alerts, forward scenarios | not started |
 
 ---
@@ -113,7 +113,7 @@ universe:
 Current profile: capital ₹50,00,000, risk 2% per trade (₹1,00,000), at most 10% of capital
 (₹5,00,000) in one stock, holding period 5 to 180 days. SELL means a real short. Because
 multi-day shorts are only possible through F&O, bearish setups are marked as shortable only for
-F&O stocks (`short_requires_fno: true`). Position sizing itself arrives in Phase 4.
+F&O stocks (`short_requires_fno: true`). Position sizing is in the trade plans (section 4d).
 
 ---
 
@@ -393,6 +393,74 @@ what happens next.
   plus a per-stock net buying summary. Watch-list names are marked.
 - **FII / DII flows**: daily net buying in the cash market, market-wide.
 
+## 4d. Sector rotation and trade plans (Phase 4)
+
+### Sector rotation (`sectors` in settings.yaml)
+
+Sectors are NSE's "Industry" for each Nifty 500 stock. A sector needs at least 3 stocks
+(`min_members`). Every number is a plain formula on adjusted closing prices:
+
+- **Sector index**: the equal-weighted average of its stocks' daily returns, compounded from 100.
+  Equal weight means one giant company doesn't stand in for the whole sector. A daily move above
+  40% (`max_daily_move_pct`) is left out as a probable bad tick.
+- **Relative strength (RS)** over n days = sector return − Nifty 500 return over the same n
+  days, in percentage points. Shown for 21, 63 and 126 days.
+- **RS momentum** = RS over 63 days (`rank_by`) today − the same RS 21 days ago
+  (`momentum_days`). Positive means the lead is growing or the lag is shrinking.
+- **Quadrant**, the idea behind a relative-rotation graph:
+
+  | | RS momentum > 0 | RS momentum ≤ 0 |
+  |---|---|---|
+  | **RS > 0** | Leading | Weakening |
+  | **RS ≤ 0** | Improving | Lagging |
+
+  **Rising** sectors are Leading or Improving, and the Sectors page highlights them.
+- **Breadth**: % of the sector's stocks above their 50 and 200 DMA, today and 21 days ago.
+- **Rank**: by RS over 63 days only, with the change from 21 days ago. Nothing is blended into a score.
+- **Strongest stocks** in a sector: its stocks above their 50 DMA, ranked by their own RS over 63
+  days, with any setup that fired today.
+
+### Trade plans (`trade_plan` in settings.yaml)
+
+A **candidate** is a stock where one of the backtested setups (section 4b) fired on the latest
+day. Long setups give **BUY** (cash delivery). Short setups give **SELL** (stock futures, so F&O
+stocks only).
+
+| Item | Rule |
+|---|---|
+| Entry zone | last close ± 0.25 × ATR (`entry_zone_atr`). The plan assumes you fill near the next open; recompute the levels from your actual fill. |
+| Stop, ATR (default) | entry ∓ 2 × ATR(14), the same stop the backtest used, so the hit rates refer to this stop. |
+| Stop, structure | `stop_method: structure`: 0.25 ATR beyond the nearest support (resistance for a short), used only if it is 1–4 ATR away. Otherwise the ATR stop is used, and the plan says why. |
+| Target 1 | the nearest resistance (support for a short) if it is 1.5R–3R away (`min_rr`, `t2_r`), else 2R (`t1_r`). |
+| Target 2 | 3R (`t2_r`). |
+| Risk:reward | target distance ÷ stop distance. |
+| Quantity | (capital × risk %) ÷ risk per share, rounded down, then capped so the position is at most 10% of capital. |
+| ₹ P/L | quantity × move, after brokerage, STT, exchange, SEBI, stamp and GST (section 4b). Slippage is not included. |
+| History | "this setup historically reached 2R before its stop X% of the time over N trades", from the stored backtest, at the smallest tested R level at or above the target. Never "X% chance". Under 30 trades it is labelled **LOW CONFIDENCE**. |
+
+**AVOID** replaces BUY/SELL when any of these fires, and each is listed with its numbers:
+no setup fired; long and short setups fired together; ATR missing; a short on a non-F&O stock;
+the nearest resistance (support for a short) less than 1R away; every fired setup lost money in
+the backtest over at least 30 trades; a long with 3 or more fundamental red flags; or a quantity
+of zero.
+
+**Warnings** don't change the signal: size capped by the 10% limit, position above 5% of the
+20-day average turnover, futures lot rounding, a sector moving against the trade, RSI stretched,
+stale data, or a stop that differs from the backtest's.
+
+**About your sizing settings.** With 2% risk (₹1,00,000) and a 10% cap (₹5,00,000), the cap binds
+whenever the stop is less than 20% away, which is nearly always for a 2 ATR stop. So most plans
+show "Size capped", and the actual risk is around 0.3–0.6% of capital. That is the cap doing its
+job. Raise `max_position_pct` only if you want risk to reach the 2%.
+
+Command line:
+
+```
+python -m nse_research.cli sectors          # ranked sector table + reasons for rising sectors
+python -m nse_research.cli plans            # BUY and SELL plans from the latest scan
+python -m nse_research.cli plans --all      # include AVOID, with the reasons
+```
+
 ## 5. Project layout
 
 ```
@@ -424,7 +492,9 @@ nse_research/
   smartmoney/nse.py           shareholding list + XBRL filing, pledges, deals, FII/DII parsers
   smartmoney/tracker.py       stake changes, named-holder changes, deal summaries
   smartmoney/pipeline.py      daily deals/flows, weekly filings
-app/streamlit_app.py          dashboard: Scanner, Stock chart, Fundamentals, Smart money, Backtest, Data health, Settings
+  sectors/rotation.py         sector index, RS, RS momentum, quadrants, breadth
+  plans/trade_plan.py         BUY/SELL/AVOID, entry, stop, targets, sizing, ₹ P/L, history
+app/streamlit_app.py          dashboard: Scanner, Trade plans, Sectors, Stock chart, Fundamentals, Smart money, Backtest, Data health, Settings
 scripts/                      daily run + macOS launchd installer
 tests/                        pytest suite
 ```
@@ -474,3 +544,14 @@ delisted stay in the history (useful against survivorship bias in Phase 2).
    shareholding pattern for that quarter.
 4. After the full `fundamentals` and `smart-money` runs, the **Data health** page shows how many
    stocks failed, and why.
+
+## 10. Checking that Phase 4 works
+
+1. `python -m pytest -q` passes.
+2. `python -m nse_research.cli sectors` prints about 20 sectors. Check one: on the **Sectors**
+   page, a sector marked Leading should have outperformed the Nifty 500 over 3 months (RS > 0)
+   and by more than it did a month ago.
+3. Run `python -m nse_research.cli backtest` if the stored backtest is older than the setups,
+   then open **Trade plans**. For one BUY, check by hand: stop = close − 2 × ATR,
+   T2 = close + 3 × (close − stop), quantity = min(₹1,00,000 ÷ (close − stop), ₹5,00,000 ÷ close).
+4. Every plan shows its reasons, each AVOID shows why, and each hit rate names its number of trades.

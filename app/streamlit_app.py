@@ -1,4 +1,4 @@
-"""NSE Research dashboard: scanner, charts, fundamentals, smart money, backtests.
+"""NSE Research dashboard: scanner, trade plans, sectors, charts, fundamentals, smart money, backtests.
 
 Run:  streamlit run app/streamlit_app.py
 """
@@ -112,6 +112,20 @@ def load_smart_money():
                     flows=s.flows_all(),
                     shp_checked=s.q("SELECT max(value) AS v FROM meta WHERE key LIKE 'shp_checked:%'")["v"].iloc[0])
     return _with_store(f)
+
+
+@st.cache_data(ttl=300)
+def load_sectors():
+    from nse_research.sectors.rotation import load_view
+    return _with_store(lambda s: load_view(S, s))
+
+
+def load_plans(ov):
+    """Trade plans for today's candidates (cheap once the pieces above are cached)."""
+    from nse_research.plans.trade_plan import build_plans
+    view = load_sectors()
+    return build_plans(ov["scan"], S, load_bt_summary(), load_fundamentals_screen(),
+                       view.table if view is not None else None)
 
 
 def header(ov):
@@ -232,6 +246,17 @@ def show_reasons(row):
                    "(cash-market shorts must be squared off the same day). Treat them as exit/avoid.")
     show_fund_flags(row["symbol"])
     show_smart_money_for(row["symbol"])
+    if isinstance(setups, list) and setups:
+        from nse_research.plans.trade_plan import build_plan
+        fs = load_fundamentals_screen()
+        f = fs[fs["symbol"] == row["symbol"]].iloc[0].to_dict() if fs is not None and not fs.empty \
+            and row["symbol"] in set(fs["symbol"]) else None
+        view = load_sectors()
+        sec = None
+        if view is not None and not view.table.empty and row.get("industry") in set(view.table["sector"]):
+            sec = view.table[view.table["sector"] == row.get("industry")].iloc[0].to_dict()
+        st.markdown("**Trade plan**")
+        show_plan(build_plan(row, S, load_bt_summary(), f, sec))
 
 
 def show_fund_flags(sym: str):
@@ -697,6 +722,199 @@ def page_smart_money(ov):
             st.write("Last 30 days, net: " + ", ".join(f"{k} ₹{v:,.0f} Cr" for k, v in last20.items()))
 
 
+# ------------------------------------------------------------------ Phase 4: sectors and plans
+QUAD_ICON = {"Leading": "🟢", "Improving": "🔵", "Weakening": "🟠", "Lagging": "🔴"}
+
+
+def page_sectors(ov):
+    from nse_research.sectors.rotation import reasons, strongest_stocks
+    st.header("Sector rotation")
+    view = load_sectors()
+    if view is None or view.table.empty:
+        st.info("No sector data yet. It needs the Nifty 500 list (`init`) and price history.")
+        return
+    c = S["sectors"]
+    n, k = c["rank_by"], c["momentum_days"]
+    st.caption(
+        f"As of {view.as_of:%d %b %Y}. Each sector is the equal-weighted average of its Nifty 500 stocks "
+        f"(NSE's industry groups). **RS** = sector return minus {S['benchmark']['index_name']} return, in "
+        f"percentage points. Sectors are ranked by RS over {n} days; nothing else goes into the rank. "
+        f"**RS momentum** = RS today minus RS {k} days ago. **Leading**: ahead and gaining · **Improving**: "
+        "behind but gaining · **Weakening**: ahead but losing ground · **Lagging**: behind and losing ground. "
+        "**Breadth** = % of the sector's stocks above their 50 / 200 DMA.")
+    t = view.table
+    rising = t[t["rising"]]
+    if len(rising):
+        st.success("Rising sectors (Leading or Improving): " + ", ".join(
+            f"{QUAD_ICON.get(q, '')} {s}" for s, q in zip(rising["sector"], rising["quadrant"])))
+    w = c["return_windows"]
+    tab = pd.DataFrame({
+        "Rank": t["rank"], "Move": t["rank_change"], "Sector": t["sector"], "Stocks": t["stocks"],
+        "Quadrant": [f"{QUAD_ICON.get(q, '')} {q}" for q in t["quadrant"]],
+        **{f"Return {x}d %": t[f"ret_{x}"] for x in w},
+        **{f"RS {x}d": t[f"rs_{x}"] for x in w},
+        f"RS {n}d, {k}d ago": t["rs_rank_then"], "RS momentum": t["rs_momentum"],
+        **{f"> {d} DMA %": t[f"breadth_{d}"] for d in c["breadth_dma"]},
+        **{f"> {d} DMA % ({k}d ago)": t[f"breadth_{d}_then"] for d in c["breadth_dma"]},
+    })
+    num = {col: st.column_config.NumberColumn(format="%+.1f") for col in tab.columns
+           if col.startswith(("RS", "Return"))}
+    num.update({col: st.column_config.NumberColumn(format="%.0f") for col in tab.columns if "DMA" in col})
+    num["Move"] = st.column_config.NumberColumn(format="%+d", help=f"Places gained in the rank vs {k} days ago")
+    st.dataframe(tab, hide_index=True, width="stretch", column_config=num)
+
+    fig = go.Figure()
+    fig.add_hline(y=0, line_color="grey")
+    fig.add_vline(x=0, line_color="grey")
+    fig.add_trace(go.Scatter(x=t["rs_rank_now"], y=t["rs_momentum"], mode="markers+text", text=t["sector"],
+                             textposition="top center", marker=dict(size=10 + t["stocks"] ** 0.5 * 2)))
+    fig.update_layout(height=520, xaxis_title=f"RS {n}d (pts vs benchmark)", yaxis_title=f"RS momentum ({k}d change)",
+                      margin=dict(l=10, r=10, t=30, b=10),
+                      title="Right = ahead of the index · Up = gaining ground")
+    st.plotly_chart(fig, width="stretch")
+
+    pick = st.multiselect("RS through time", t["sector"].tolist(), default=t["sector"].head(3).tolist())
+    if pick:
+        rh = view.rs_hist[pick].dropna(how="all")
+        f2 = go.Figure([go.Scatter(x=rh.index, y=rh[s], name=s) for s in pick])
+        f2.add_hline(y=0, line_color="grey")
+        f2.update_layout(height=360, yaxis_title=f"RS {n}d (pts)", margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(f2, width="stretch")
+
+    st.subheader("Strongest stocks in each sector")
+    st.caption(f"Ranked by RS over {n} days; only stocks above their {min(c['breadth_dma'])} DMA. "
+               "Rising sectors first.")
+    scan = ov["scan"]
+    setups = scan.set_index("symbol")["setups_today"] if not scan.empty and "setups_today" in scan else pd.Series()
+    order = pd.concat([rising, t[~t["rising"]]])
+    for r in order.itertuples():
+        with st.expander(f"{QUAD_ICON.get(r.quadrant, '')} {r.rank}. {r.sector} ({r.quadrant})", expanded=r.rising):
+            for line in reasons(r._asdict(), c):
+                st.markdown("- " + line)
+            top = strongest_stocks(view, r.sector, c)
+            if top.empty:
+                st.write(f"No stock in this sector is above its {min(c['breadth_dma'])} DMA.")
+                continue
+            v = pd.DataFrame({
+                "Symbol": top["symbol"], "Close": top["close"],
+                **{f"RS {x}d": top[f"rs_{x}"] for x in w},
+                "From 1y high %": top["from_high_pct"],
+                "> 200 DMA": top.get(f"above_{max(c['breadth_dma'])}"),
+                "Setups today": top["symbol"].map(lambda x: ", ".join(
+                    SETUP_BY_ID[i].name for i in (setups.get(x) or []) if i in SETUP_BY_ID)),
+            })
+            st.dataframe(v, hide_index=True, width="stretch",
+                         column_config={**{f"RS {x}d": st.column_config.NumberColumn(format="%+.1f") for x in w},
+                                        "Close": st.column_config.NumberColumn(format="%.2f"),
+                                        "From 1y high %": st.column_config.NumberColumn(format="%.1f")})
+
+
+def _money(x):
+    if x is None or x != x:
+        return "n/a"
+    return f"-₹{-x:,.0f}" if x < 0 else f"₹{x:,.0f}"
+
+
+def show_plan(p):
+    from nse_research.backtest.setups import SETUP_BY_ID as SB
+    icon = {"BUY": "🟢", "SELL": "🔴", "AVOID": "⚪"}[p.signal]
+    side = {"long": "long (cash delivery)", "short": "short (stock futures)"}.get(p.side, "")
+    st.markdown(f"### {icon} {p.signal} {p.symbol}" + (f" · {side}" if side else ""))
+    if p.avoid:
+        st.error("**Why AVOID**\n" + "\n".join(f"- {a}" for a in p.avoid))
+    if p.reasons:
+        st.markdown("**Why it is a candidate**\n" + "\n".join(f"- {a}" for a in p.reasons))
+    if p.stop is None:
+        return
+    sgn = 1 if p.side == "long" else -1
+    c = st.columns(4)
+    c[0].metric("Entry zone", f"₹{p.entry_low:,.2f} – ₹{p.entry_high:,.2f}", help=(
+        f"Last close ₹{p.entry:,.2f} ± {S['trade_plan']['entry_zone_atr']} ATR. Enter at the next open only if it "
+        "opens inside the zone; the levels below assume an entry near the last close, so recompute them from your fill."))
+    c[1].metric("Stop", f"₹{p.stop:,.2f}", f"{(p.stop / p.entry - 1) * 100:+.1f}%", delta_color="off")
+    c[2].metric("Target 1", f"₹{p.t1.price:,.2f}", f"{p.t1.r:.1f}R · {(p.t1.price / p.entry - 1) * 100:+.1f}%",
+                delta_color="off")
+    c[3].metric("Target 2", f"₹{p.t2.price:,.2f}", f"{p.t2.r:.1f}R · {(p.t2.price / p.entry - 1) * 100:+.1f}%",
+                delta_color="off")
+    c = st.columns(4)
+    c[0].metric("Quantity", f"{p.qty:,}", "capped at max position" if p.qty_capped else "from risk %",
+                delta_color="off")
+    c[1].metric("Position value", _money(p.position_value),
+                f"{p.position_value / S['profile']['capital'] * 100:.1f}% of capital", delta_color="off")
+    c[2].metric("₹ if stopped", _money(p.stop_level.pnl), f"{p.risk_pct_capital:.2f}% of capital at risk",
+                delta_color="off")
+    c[3].metric("₹ at T1 / T2", f"{_money(p.t1.pnl)} / {_money(p.t2.pnl)}", "after costs, before slippage",
+                delta_color="off")
+    risk = abs(p.entry - p.stop)
+    st.markdown(
+        f"- **Stop**: {p.stop_note}\n"
+        + (f"- *Alternative*: {p.alt_stop_note}\n" if p.alt_stop_note else "")
+        + f"- **Target 1** = {p.t1.note}: ₹{p.entry:,.2f} {'+' if sgn > 0 else '−'} {p.t1.r:.1f} × ₹{risk:,.2f} "
+          f"risk per share. **Target 2** = {p.t2.note}.\n"
+        + f"- **Size**: risk ₹{S.risk_amount:,.0f} ({S['profile']['risk_per_trade_pct']}% of capital) ÷ "
+          f"₹{risk:,.2f} per share = {int(S.risk_amount // risk) if risk else 0:,} shares; "
+          f"max position ₹{S.max_position_value:,.0f} ÷ ₹{p.entry:,.2f} = {int(S.max_position_value // p.entry):,}. "
+          f"The smaller is used: **{p.qty:,}**.")
+    if p.history:
+        st.info("**What happened before** (the backtest of this setup, not a forecast)\n"
+                + "\n".join(f"- {h}" for h in p.history))
+    if p.warnings:
+        st.warning("**Check before acting**\n" + "\n".join(f"- {w}" for w in p.warnings))
+    if p.setups:
+        st.caption("Setups: " + ", ".join(SB[s].name for s in p.setups if s in SB)
+                   + (f" · history from: {SB[p.ref_setup].name}" if p.ref_setup else ""))
+
+
+def page_plans(ov):
+    from nse_research.plans.trade_plan import plans_table
+    st.header("Trade plans")
+    scan = ov["scan"]
+    if scan.empty:
+        st.info("No scan yet. Run `python -m nse_research.cli daily` (see README).")
+        return
+    p = S["profile"]
+    st.caption(
+        f"Candidates are stocks where a backtested setup fired on {ov['run_date']}. Long setups give BUY, short setups "
+        "give SELL (stock futures, F&O stocks only), and any AVOID check that fires turns it to AVOID, with the reason. "
+        f"Sizing uses capital ₹{p['capital']:,.0f}, risk {p['risk_per_trade_pct']}% per trade (₹{S.risk_amount:,.0f}) "
+        f"and at most {p['max_position_pct']}% (₹{S.max_position_value:,.0f}) in one stock. Hit rates are what the "
+        "setup did in the backtest, never a probability for this trade.")
+    plans = load_plans(ov)
+    if not plans:
+        st.info("No backtested setup fired on the latest day.")
+        return
+    if load_bt_summary() is None:
+        st.warning("No backtest stored, so plans have no history and can't be screened for setups that lost money. "
+                   "Run `python -m nse_research.cli backtest`.")
+    t = plans_table(plans)
+    counts = t["signal"].value_counts()
+    c = st.columns(3)
+    for i, sig in enumerate(("BUY", "SELL", "AVOID")):
+        c[i].metric(sig, int(counts.get(sig, 0)))
+    show = st.multiselect("Show", ["BUY", "SELL", "AVOID"], default=["BUY", "SELL"])
+    t = t[t["signal"].isin(show)]
+    view = pd.DataFrame({
+        "Symbol": t["symbol"], "Signal": t["signal"], "Setups": t["setups"], "Sector": t["sector"],
+        "Sector trend": t["sector_quadrant"], "Entry from": t["entry_low"], "Entry to": t["entry_high"],
+        "Stop": t["stop"], "T1": t["t1"], "T2": t["t2"], "R:R T1": t["rr1"], "R:R T2": t["rr2"], "Qty": t["qty"],
+        "Value ₹": t["position_value"], "₹ at stop": t["pnl_stop"], "₹ at T1": t["pnl_t1"], "₹ at T2": t["pnl_t2"],
+        "Why AVOID": t["avoid_reasons"], "# warnings": t["warnings"],
+    })
+    fmt = {col: st.column_config.NumberColumn(format="%.2f") for col in
+           ("Entry from", "Entry to", "Stop", "T1", "T2")}
+    fmt.update({col: st.column_config.NumberColumn(format="%.1f") for col in ("R:R T1", "R:R T2")})
+    fmt.update({col: st.column_config.NumberColumn(format="localized") for col in
+                ("Value ₹", "₹ at stop", "₹ at T1", "₹ at T2")})
+    st.dataframe(view, hide_index=True, width="stretch", height=420, column_config=fmt)
+    st.download_button("Download as CSV", view.to_csv(index=False), "trade_plans.csv", "text/csv")
+    st.subheader("Plan detail")
+    pick = st.selectbox("Stock", view["Symbol"].tolist(), index=None, placeholder="Choose a plan to see every number")
+    if pick:
+        show_plan(next(x for x in plans if x.symbol == pick))
+        show_fund_flags(pick)
+        show_smart_money_for(pick)
+
+
 def page_settings(_ov):
     st.header("Settings in use")
     st.caption("Edit config/settings.yaml (or create config/settings.local.yaml) and restart the app.")
@@ -709,7 +927,8 @@ def page_settings(_ov):
     st.json(dict(S), expanded=False)
 
 
-PAGES = {"Scanner": page_scanner, "Stock chart": page_chart, "Fundamentals": page_fundamentals,
+PAGES = {"Scanner": page_scanner, "Trade plans": page_plans, "Sectors": page_sectors,
+         "Stock chart": page_chart, "Fundamentals": page_fundamentals,
          "Smart money": page_smart_money, "Backtest": page_backtest,
          "Data health": page_health, "Settings": page_settings}
 
@@ -725,7 +944,7 @@ with st.sidebar:
     if st.button("Reload data"):
         st.cache_data.clear()
         st.rerun()
-    st.caption("Phase 3 · scanner, backtest, fundamentals, smart money")
+    st.caption("Phase 4 · scanner, sectors, trade plans, backtest, fundamentals, smart money")
 
 header(ov)
 if ov is None:

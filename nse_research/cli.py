@@ -12,6 +12,8 @@
   python -m nse_research.cli backtest             # backtest every setup over all stored history
   python -m nse_research.cli fundamentals         # results, ratios, red flags (Screener, Yahoo fallback)
   python -m nse_research.cli smart-money          # shareholding filings, bulk/block deals, FII/DII flows
+  python -m nse_research.cli sectors              # sector rotation: RS, momentum, breadth vs Nifty 500
+  python -m nse_research.cli plans                # trade plans for today's setups (--all includes AVOID)
   python -m nse_research.cli demo                 # build a synthetic demo database
 """
 from __future__ import annotations
@@ -21,6 +23,8 @@ import logging
 import sys
 from datetime import date
 from pathlib import Path
+
+import pandas as pd
 
 from .settings import ROOT, load_settings
 
@@ -53,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
         fp.add_argument("--symbols", nargs="*", help="only these symbols (default: the universe)")
         fp.add_argument("--limit", type=int, help="fetch at most this many stocks this run")
         fp.add_argument("--force", action="store_true", help="re-fetch even if fetched recently")
+    sub.add_parser("sectors")
+    pl = sub.add_parser("plans")
+    pl.add_argument("--all", action="store_true", help="also list AVOID plans")
     btp = sub.add_parser("backtest")
     btp.add_argument("--setups", nargs="*", help="setup ids (default: all)")
     btp.add_argument("--symbols", nargs="*", help="limit to these symbols (for a quick test)")
@@ -82,6 +89,49 @@ def main(argv: list[str] | None = None) -> int:
             if r.trades == 0:
                 print(f"\n{r.setup}: no trades. " + " ".join(warnings_for(r._asdict(), s["backtest"])))
         print(f"\nSaved as run {run_id}. Open the Backtest page in the dashboard for details.")
+        return 0
+
+    if a.cmd in ("sectors", "plans"):
+        st = _store(s, a.db)
+        from .sectors.rotation import load_view, reasons
+        view = load_view(s, st)
+        if view.table.empty:
+            print("No sector data: run init and a price backfill first (see README).")
+            return 0
+        if a.cmd == "sectors":
+            n = s["sectors"]["rank_by"]
+            cols = ["rank", "sector", "stocks", f"rs_{n}", "rs_momentum", "quadrant", "breadth_50", "breadth_200",
+                    "rank_change"]
+            print(f"Sectors ranked by relative strength over {n} days vs {s['benchmark']['index_name']}, "
+                  f"as of {view.as_of:%d %b %Y}:\n")
+            print(view.table[cols].round(1).to_string(index=False))
+            for r in view.table[view.table["rising"]].itertuples():
+                print(f"\n{r.sector} ({r.quadrant}):")
+                for line in reasons(r._asdict(), s["sectors"]):
+                    print("  " + line)
+            return 0
+        from .backtest.stats import setup_summary_table
+        from .fundamentals.screen import build_screen
+        from .plans.trade_plan import build_plans, plans_table
+        _, scan = st.latest_scan()
+        runs = st.backtest_runs()
+        tab = None
+        if not runs.empty:
+            tr, gr, meta = st.load_backtest(runs["run_id"].iloc[0])
+            tab = setup_summary_table(tr, gr, s, meta.get("setups")) if not tr.empty else None
+        plans = build_plans(scan, s, tab, build_screen(s, st), view.table)
+        t = plans_table(plans)
+        if t.empty:
+            print("No backtested setup fired on the latest day.")
+            return 0
+        if not a.all:
+            t = t[t["signal"] != "AVOID"]
+        print(f"{len(plans)} candidates: " + ", ".join(f"{k} {v}" for k, v in
+              pd.Series([p.signal for p in plans]).value_counts().items()))
+        cols = ["symbol", "signal", "setups", "entry_low", "entry_high", "stop", "t1", "t2", "rr1", "qty",
+                "position_value", "pnl_stop", "pnl_t1", "pnl_t2"] + (["avoid_reasons"] if a.all else [])
+        print(t[cols].round(2).to_string(index=False))
+        print("\nDecision support only, not investment advice. Open the Trade plans page for the reasons.")
         return 0
 
     if a.cmd == "demo":

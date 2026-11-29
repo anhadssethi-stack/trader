@@ -141,6 +141,33 @@ smart_money:
     - {name: "Government of Singapore", match: ["GOVERNMENT OF SINGAPORE"]}
     - {name: "LIC", match: ["LIFE INSURANCE CORPORATION OF INDIA"]}
 
+sectors:
+  source: universe              # sector = NSE's "Industry" column in the index list (about 20 broad sectors)
+  min_members: 3                # sectors with fewer stocks than this are not ranked
+  lookback_days: 300            # price history loaded for the sector view
+  return_windows: [21, 63, 126] # ~1, 3 and 6 months of trading days
+  rank_by: 63                   # sectors are ranked by relative strength over this many days (shown as RS 3m)
+  momentum_days: 21             # RS momentum = RS today minus RS this many days ago
+  breadth_dma: [50, 200]        # breadth = % of the sector's stocks closing above these DMAs
+  top_stocks: 5                 # strongest stocks listed for each sector
+  max_daily_move_pct: 40        # a member's daily move beyond this is left out of the sector average (bad tick / unadjusted action)
+
+trade_plan:
+  # Candidates are stocks where a backtested setup fired on the latest day.
+  entry_zone_atr: 0.25          # entry zone = last close ± this many ATRs; above it (below it for shorts) you'd be chasing
+  stop_method: atr              # atr | structure. atr matches the backtest, so the historical hit rates apply exactly
+  stop_atr: null                # null = same as backtest.stop_atr (so the stats line up)
+  structure_buffer_atr: 0.25    # structure stop = nearest support − this many ATRs (resistance + for shorts)
+  structure_min_atr: 1.0        # a structure stop closer than this is too tight: the ATR stop is used instead
+  structure_max_atr: 4.0        # ... farther than this is too wide: the ATR stop is used instead
+  t1_r: 2.0                     # target 1 = entry + 2 × risk, or the nearest resistance if it sits between min_rr and t2
+  t2_r: 3.0                     # target 2 = entry + 3 × risk
+  min_rr: 1.5                   # resistance is used as target 1 only if it is at least this many R away
+  min_room_r: 1.0               # AVOID if the nearest resistance (support for shorts) is closer than this many R
+  avoid_negative_expectancy: true   # AVOID a setup whose backtest lost money (expectancy ≤ 0) over enough trades
+  avoid_red_flags: 3            # AVOID a long with at least this many fundamental red flags (0 = never)
+  max_turnover_pct: 5.0         # warn if the position is more than this % of the stock's 20-day average daily turnover
+
 costs:                          # Indian rates as of 2025. Check against your broker's contract note.
   delivery:                     # long trades (cash delivery)
     brokerage_pct: 0.03         # per order; many discount brokers charge 0 for delivery
