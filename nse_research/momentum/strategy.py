@@ -145,7 +145,8 @@ def ranking(panel: Panel, day) -> pd.DataFrame:
                         "from_high_pct": (c / hi - 1).to_numpy() * 100})
     out.insert(0, "rank", np.arange(1, len(out) + 1))
     out.insert(2, "company", [panel.names.get(s, {}).get("company") for s in out["symbol"]])
-    out.insert(3, "sector", [panel.names.get(s, {}).get("sector") for s in out["symbol"]])
+    # stocks outside today's Nifty 500 list have no sector in the universe table
+    out.insert(3, "sector", [panel.names.get(s, {}).get("sector") or "—" for s in out["symbol"]])
     return out
 
 

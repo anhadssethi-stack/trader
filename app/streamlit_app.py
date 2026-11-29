@@ -1396,7 +1396,7 @@ def page_momentum(_ov):
     if len(v["sells"]):
         st.markdown("**Sell**")
         _mom_table(v["sells"], ["symbol", "company", "why"], names, "mom_sells")
-    sec = v["table"]["sector"].fillna("Unknown").value_counts()
+    sec = v["table"]["sector"][v["table"]["sector"] != "—"].value_counts()
     if len(sec) and sec.iat[0] >= max(3, pr["top_n"] * 0.4):
         st.warning(f"{sec.iat[0]} of the {len(v['table'])} stocks are in {sec.index[0]}: momentum often bunches "
                    "into one sector, so one bad sector month hits the whole list.")
