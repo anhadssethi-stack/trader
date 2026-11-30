@@ -68,6 +68,9 @@ def open_window() -> None:
     except ImportError:
         webview = None
     if webview is not None:
+        # pywebview blocks downloads by default (ALLOW_DOWNLOADS is False in 6.2.1, so WebKit cancels
+        # <a download> navigation), which broke every "Download as CSV" button. Allowing them shows the macOS Save dialog.
+        webview.settings["ALLOW_DOWNLOADS"] = True
         webview.create_window("NSE Research", URL, width=1440, height=900, min_size=(900, 600))
         webview.start()
         return
