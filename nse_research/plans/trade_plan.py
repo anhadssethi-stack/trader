@@ -17,6 +17,9 @@ How the numbers are set (settings.yaml → trade_plan):
   structure_max_atr ATRs away. Otherwise the ATR stop is used and the plan says why.
 - Target 1: the nearest resistance (support for a short) if it is between min_rr and
   t2_r risk-multiples away, else entry ± t1_r × risk. Target 2: entry ± t2_r × risk.
+- AVOID when the nearest resistance (support for a short) is closer than min_room_r
+  (min_room_r_short for shorts) risk-multiples: research round 2 found longs with
+  resistance under 1.5R away lost money out of sample (research/README.md).
 - Quantity: risk amount (capital × risk %) ÷ risk per share, capped so the position is
   at most max_position_pct of capital. Rupee P/L at stop and targets is after costs
   (backtest/costs.py) but before slippage.
@@ -233,9 +236,10 @@ def build_plan(row: dict | pd.Series, settings, bt_table: pd.DataFrame | None = 
     else:
         t1_px, t1_note = close + sgn * tp["t1_r"] * risk, f"{tp['t1_r']:g} × risk"
     t2_px = close + sgn * tp["t2_r"] * risk
-    if room is not None and room < tp["min_room_r"]:
+    min_room = tp["min_room_r"] if side == "long" else tp.get("min_room_r_short", tp["min_room_r"])
+    if room is not None and room < min_room:
         plan.avoid.append(f"The nearest {what} {_rs(float(obstacle))} is only {room:.1f}R away "
-                          f"(less than {tp['min_room_r']:g}R): little room before it may stall.")
+                          f"(less than {min_room:g}R): little room before it may stall.")
     elif room is not None and room < tp["min_rr"]:
         plan.warnings.append(f"The nearest {what} {_rs(float(obstacle))} is {room:.1f}R away, before target 1.")
 
