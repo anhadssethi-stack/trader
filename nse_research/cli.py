@@ -32,9 +32,22 @@ import pandas as pd
 from .settings import ROOT, load_settings
 
 
-def _store(settings, db: str | None):
+def _store(settings, db: str | None, wait_s: float = 1200, every_s: float = 15):
+    """Open the database for writing. If the dashboard is in the middle of a read it holds a
+    lock for a while (a heavy page can take minutes), so wait for it instead of failing the run."""
+    import time
     from .data.store import Store
-    return Store(db or settings.path("db_path"))
+    path = db or settings.path("db_path")
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            return Store(path)
+        except Exception as e:  # noqa: BLE001 - duckdb.IOException "Could not set lock"
+            if "lock" not in str(e).lower() or time.monotonic() >= deadline:
+                raise
+            logging.getLogger(__name__).warning("database is locked by another process (the dashboard?); "
+                                                "retrying in %ss", every_s)
+            time.sleep(every_s)
 
 
 def main(argv: list[str] | None = None) -> int:
