@@ -1288,6 +1288,118 @@ def page_track(_ov):
         st.download_button("Download as CSV", tr.to_csv(index=False), "track_record.csv", "text/csv")
     st.caption(DISCLAIMER)
 
+@st.cache_data(ttl=300)
+def load_bench_df():
+    return _with_store(lambda s: s.index_prices(S["benchmark"]["index_name"]))
+
+
+def page_scorecard(_ov):
+    from nse_research import scorecard as scm
+    from nse_research.momentum import paper, strategy as ms
+    from nse_research.portfolio import trades as tj
+    st.header("Monthly scorecard")
+    st.caption(
+        "Three ways of trading side by side, month by month, each against the Nifty 500: **your real trades** "
+        "(My trades page), **the app's plans followed forward** (Track record page) and the **momentum paper "
+        "portfolio** (Momentum page). Trades and plans count in the month they closed, after brokerage and taxes; "
+        "momentum counts the change in the paper portfolio's value, open positions included. *% of capital* is "
+        "the ₹ P/L ÷ your capital, the fair comparison with the index's % change. Settings: settings.yaml → scorecard.")
+    tab = tj.table(tj.load(S), load_watch_closes(), S["costs"])
+    tr = load_track()
+    bench = load_bench_df()
+    mom = None
+    state = paper.load(S)
+    if state:
+        today = pd.Timestamp.today().normalize()
+        since = min(pd.Timestamp(state["start_after"]) - pd.Timedelta(days=40), today - pd.Timedelta(days=75))
+        got = load_momentum(str(since.date()))       # the same cached panel as the Momentum page
+        mom = {"equity": pd.Series(dtype=float)}
+        if got is not None and not got[0].C.empty:
+            first = paper.first_rebalance(got[0], state["start_after"])
+            if first is not None:
+                pr = ms.params(S)
+                mom = ms.simulate(got[0], got[1], pr, S["costs"], first)
+                mom["capital"] = pr["capital"]
+    sc = scm.build(S, tab, tr, mom, bench)
+    sc["months_shown"] = scm.params(S)["months"]
+    T, mr, mm = sc["totals"], sc["min_trades_reliable"], sc["min_months_reliable"]
+
+    low = [f"{scm.SOURCES[k]} ({T[k]['closed']} closed, needs {mr})" for k in ("mine", "plans")
+           if T[k]["low_confidence"]]
+    if T["momentum"].get("started") and T["momentum"]["low_confidence"]:
+        low.append(f"{scm.SOURCES['momentum']} ({T['momentum']['months']} month(s), needs {mm})")
+    if low:
+        st.warning("**Low confidence**: " + "; ".join(low) + ". With so little history the numbers below can "
+                   "easily be luck, good or bad. Don't switch approach on them yet.", icon="⚠️")
+
+    st.subheader("Since the start")
+    c = st.columns(3)
+    for col, k in zip(c, ("mine", "plans")):
+        t = T[k]
+        if t["closed"]:
+            col.metric(scm.SOURCES[k], _money(t["pnl"]), f"{t['pct_capital']:+.2f}% of capital", delta_color="normal")
+            extra = f"{t['closed']} closed, {t['win_rate']:.0f}% made money, average {t['avg_r']:+.2f}R"
+            if t.get("nifty_span_pct") is not None:
+                extra += f". Nifty 500 over the same span: {t['nifty_span_pct']:+.1f}%"
+            col.caption(extra + f". {t.get('open', 0)} still open.")
+        else:
+            col.metric(scm.SOURCES[k], "none closed yet")
+            col.caption(f"{t.get('open', 0)} still open.")
+    t = T["momentum"]
+    if not t.get("started"):
+        c[2].metric(scm.SOURCES["momentum"], "not started")
+        c[2].caption("Start it on the Momentum page.")
+    elif not t["months"]:
+        c[2].metric(scm.SOURCES["momentum"], "waiting")
+        c[2].caption("The portfolio forms at the next month-end close.")
+    else:
+        c[2].metric(scm.SOURCES["momentum"], _money(t["pnl"]), f"{t['pct_capital']:+.2f}%", delta_color="normal")
+        c[2].caption(f"Since {t['start']:%d %b %Y}. Nifty 500 over the same days: "
+                     f"{(t.get('nifty_span_pct') or 0):+.1f}%. Worst fall so far {t.get('max_dd_pct') or 0:.1f}%.")
+
+    df = sc["months"]
+    if df.empty:
+        st.info("Nothing to score yet: no trade or plan has closed and the momentum paper portfolio hasn't formed. "
+                "The table fills in as they do.")
+        st.caption(DISCLAIMER)
+        return
+    st.subheader("Month by month")
+    show = df.head(sc["months_shown"])
+    d = pd.DataFrame({"Month": [f"{m:%b %Y}" for m in show.index], "Nifty 500 %": show["nifty_pct"].to_numpy()})
+    for k in ("mine", "plans"):
+        n = scm.SOURCES[k]
+        d[f"{n}: closed"] = show[f"{k}_n"].to_numpy()
+        d[f"{n}: P/L ₹"] = show[f"{k}_pnl"].round(0).to_numpy()
+        d[f"{n}: % of capital"] = show[f"{k}_pct_capital"].to_numpy()
+        d[f"{n}: avg R"] = show[f"{k}_avg_r"].to_numpy()
+    n = scm.SOURCES["momentum"]
+    d[f"{n}: P/L ₹"] = show["momentum_pnl"].round(0).to_numpy()
+    d[f"{n}: % of capital"] = show["momentum_pct_capital"].to_numpy()
+    pct = st.column_config.NumberColumn(format="%+.2f")
+    cfg = {c: pct for c in d if c.endswith("%") or c.endswith("% of capital")}
+    cfg.update({c: st.column_config.NumberColumn(format="localized") for c in d if c.endswith("P/L ₹")})
+    cfg.update({c: st.column_config.NumberColumn(format="%+.2f") for c in d if c.endswith("avg R")})
+    st.dataframe(d, hide_index=True, width="stretch", column_config=cfg)
+
+    fig = go.Figure()
+    xs = [f"{m:%b %Y}" for m in show.index[::-1]]
+    fig.add_bar(x=xs, y=show["nifty_pct"][::-1], name="Nifty 500 %")
+    for k in ("mine", "plans", "momentum"):
+        y = show[f"{k}_pct_capital"][::-1]
+        if y.notna().any():
+            fig.add_bar(x=xs, y=y, name=f"{scm.SOURCES[k]} (% of capital)")
+    fig.update_layout(barmode="group", height=340, margin={"l": 10, "r": 10, "t": 30, "b": 10}, yaxis_title="%",
+                      legend={"orientation": "h", "y": -0.2})
+    st.plotly_chart(fig, width="stretch")
+
+    month = st.selectbox("Read a month in words", list(show.index), format_func=lambda m: f"{m:%B %Y}")
+    for line in scm.month_lines(sc, month):
+        st.markdown(f"- {line}")
+    st.download_button("Download this month's scorecard (Markdown)", scm.markdown(sc, month),
+                       f"scorecard-{month:%Y-%m}.md", "text/markdown")
+    st.caption("The evening run also saves last month's scorecard to data/reports/scorecard-YYYY-MM.md on its "
+               "first run after each month ends. " + DISCLAIMER)
+
 
 @st.cache_resource(ttl=600, show_spinner="Ranking stocks by 12-month return…")
 def load_momentum(since: str | None):
@@ -1577,6 +1689,7 @@ def page_settings(_ov):
 
 PAGES = {"Trade plans": page_plans, "My trades": page_trades, "Track record": page_track,
          "Momentum": page_momentum,
+         "Scorecard": page_scorecard,
          "Scanner": page_scanner, "Sectors": page_sectors,
          "Stock chart": page_chart, "Fundamentals": page_fundamentals,
          "Smart money": page_smart_money, "Backtest": page_backtest,

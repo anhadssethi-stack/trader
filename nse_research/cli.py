@@ -16,6 +16,7 @@
   python -m nse_research.cli fundamentals         # results, ratios, red flags (Screener, Yahoo fallback)
   python -m nse_research.cli smart-money          # shareholding filings, bulk/block deals, FII/DII flows
   python -m nse_research.cli sectors              # sector rotation: RS, momentum, breadth vs Nifty 500
+  python -m nse_research.cli scorecard            # monthly scorecard: your trades, app plans, momentum paper vs Nifty 500
   python -m nse_research.cli plans                # trade plans for today's setups (--all includes AVOID)
   python -m nse_research.cli demo                 # build a synthetic demo database
 """
@@ -69,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
         fp.add_argument("--force", action="store_true", help="re-fetch even if fetched recently")
     sub.add_parser("sectors")
     sub.add_parser("momentum", help="this month's momentum top-10 list and what to buy / sell")
+    scp = sub.add_parser("scorecard", help="monthly scorecard: your trades, app plans, momentum paper vs Nifty 500")
+    scp.add_argument("--month", help="YYYY-MM (default: the latest month)")
     pl = sub.add_parser("plans")
     pl.add_argument("--all", action="store_true", help="also list AVOID plans")
     btp = sub.add_parser("backtest")
@@ -100,6 +103,17 @@ def main(argv: list[str] | None = None) -> int:
             if r.trades == 0:
                 print(f"\n{r.setup}: no trades. " + " ".join(warnings_for(r._asdict(), s["backtest"])))
         print(f"\nSaved as run {run_id}. Open the Backtest page in the dashboard for details.")
+        return 0
+
+    if a.cmd == "scorecard":
+        from . import scorecard as scm
+        import os
+        from .data.store import Store
+        if a.db:                     # trades.yaml and momentum_paper.yaml sit next to the database
+            os.environ["NSE_RESEARCH_DB"] = a.db
+        db = os.environ.get("NSE_RESEARCH_DB") or s.path("db_path")
+        st = Store(db, read_only=True)      # read-only: safe while the daily job runs
+        print(scm.markdown(scm.load(st, s), a.month))
         return 0
 
     if a.cmd == "momentum":

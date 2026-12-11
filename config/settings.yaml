@@ -182,6 +182,12 @@ momentum:                       # Momentum page: monthly top-10 by 12-month retu
   drawdown_warn_pct: 30         # red warning when the paper portfolio is this far below its peak
   history_start: null           # "How the rule did in the past" starts here (YYYY-MM-DD); null = all stored history
 
+scorecard:                      # Scorecard page: your trades, the app's plans and the momentum paper portfolio vs Nifty 500
+  months: 12                    # months shown in the table and the monthly report
+  min_months_reliable: 12       # momentum paper results are LOW CONFIDENCE below this many months
+                                # (trades and plans use backtest.min_trades_reliable closed trades)
+  write_monthly_report: true    # the daily run writes data/reports/scorecard-YYYY-MM.md once, on the first run after a month ends
+
 alerts:
   # Which alerts to raise after each daily run (see nse_research/alerts/rules.py)
   kinds: {new_signal: true, price_level: true, sector_turn: true, investor_deal: true, run_problem: true,

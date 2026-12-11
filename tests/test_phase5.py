@@ -227,8 +227,9 @@ def test_daily_run_on_demo(tmp_path):
     st = Store(db)
     run = run_daily(s, st, now=datetime(2026, 11, 29, 20, 0), fetch=False, send=False)
     names = [x.name for x in run.steps]
-    assert names == ["scan", "sectors", "trade plans", "alerts", "report"]
+    assert names == ["scan", "sectors", "trade plans", "alerts", "scorecard", "report"]
     assert run.status == "ok", run.summary()
+    assert next(x for x in run.steps if x.name == "scorecard").status == "ok"
     assert run.report_path.exists() and "SEBI" in run.report_path.read_text()
     assert len(st.runs()) == 1
     day, saved = st.plans_on()
