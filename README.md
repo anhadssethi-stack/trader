@@ -589,6 +589,24 @@ filters) by their 12-month return ignoring the latest month (12-1 momentum). Hol
   in red, and again when the paper portfolio is `drawdown_warn_pct` below its peak.
 - CLI: `python -m nse_research.cli momentum` prints the list.
 
+### Scorecard: your trades, the app's plans and momentum vs Nifty 500, month by month (`scorecard` in settings.yaml)
+
+One page that puts three ways of trading side by side, each against the Nifty 500:
+**My trades** (data/trades.yaml), **App plans** (the Track record, plans followed forward) and the
+**Momentum paper** portfolio.
+
+- Trades and plans count in the month they **closed**, after brokerage and taxes; open ones are left out of the
+  months (your open trades' unrealised P/L is shown in the totals). Momentum counts the change in the paper
+  portfolio's value over the month, open positions included.
+- **% of capital** = the month's ₹ P/L ÷ `profile.capital` (momentum: ÷ its own capital), the fair comparison
+  with the index's % change. For trades and plans, "vs Nifty, same days" compares each trade's move with the
+  index over that trade's own days.
+- **Low confidence** below `backtest.min_trades_reliable` (30) closed trades/plans, or below
+  `scorecard.min_months_reliable` (12) months of momentum paper trading.
+- The evening run writes `data/reports/scorecard-YYYY-MM.md` once, on its first run after a month ends
+  (`scorecard.write_monthly_report`; the schedule is unchanged), and the daily report links to it.
+- CLI: `python -m nse_research.cli scorecard [--month 2026-11]`.
+
 ### Forward view: bull / base / bear scenarios
 
 **These are scenarios, not predictions.** They show a range the stock's own history and its
@@ -650,6 +668,7 @@ nse_research/
   plans/trade_plan.py         BUY/SELL/AVOID, entry, stop, targets, sizing, ₹ P/L, history
   momentum/strategy.py        monthly 12-1 momentum top 10: ranking, rebalance changes, simulation
   momentum/paper.py           paper-trading start date (data/momentum_paper.yaml)
+  scorecard.py                monthly scorecard: your trades, app plans, momentum paper vs Nifty 500
   scenarios/forward.py        bull/base/bear scenarios: trend view and earnings/valuation view
   alerts/rules.py             alert rules (new signals, price levels, sector turns, deals, run problems)
   alerts/notify.py            macOS notification, email and Telegram digests

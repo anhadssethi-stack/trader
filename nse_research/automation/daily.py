@@ -247,6 +247,15 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         return f"{len(al)} alert(s), {len(run.alerts_new)} new"
     step("alerts", make_alerts)
 
+    def scorecard():
+        from .. import scorecard as sc
+        if not sc.params(settings)["write_monthly_report"]:
+            return "off (scorecard.write_monthly_report)"
+        p = sc.write_month_report(settings, store, report_dir(settings))
+        ctx["scorecard_path"] = p
+        return f"wrote {p.name}" if p else "nothing new (last month already written, or nothing to score)"
+    step("scorecard", scorecard)
+
     def report():
         from .report import write_report
         run.report_path = write_report(settings, store, run, ctx)

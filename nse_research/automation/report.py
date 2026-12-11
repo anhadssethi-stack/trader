@@ -83,6 +83,10 @@ def write_report(settings, store, run, ctx: dict) -> Path:
     except Exception as e:  # noqa: BLE001
         L.append(f"Not available: {e}")
     L.append("")
+    if ctx.get("scorecard_path"):
+        L += ["## Monthly scorecard", "",
+              f"Last month's scorecard (your trades, the app's plans and the momentum paper portfolio vs the "
+              f"Nifty 500) is in {ctx['scorecard_path'].name}, and on the Scorecard page.", ""]
     sec = run.sectors
     L += ["## Sectors", ""]
     if sec is not None and len(sec):
