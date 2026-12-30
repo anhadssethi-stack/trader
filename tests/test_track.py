@@ -121,3 +121,15 @@ def test_demo_end_to_end(tmp_path):
     assert set(tr["status"]) <= {"waiting", "not filled", "open", "closed"}
     assert "## Track record" in run.report_path.read_text()
     st.close()
+
+
+def test_split_while_a_plan_is_running(settings):
+    # 1:5 split plus 3:1 bonus (factor 1/20) on the third day; the target is reached after it
+    px = _bars([(100, 103, 99, 102), (102, 104, 101, 102), (5.1, 5.3, 5.0, 5.2), (5.2, 5.6, 5.2, 5.5)])
+    bench = pd.DataFrame({"date": pd.to_datetime(["2026-01-02", "2026-01-08"]), "close": [1000.0, 1000.0]})
+    acts = pd.DataFrame([{"symbol": "A", "ex_date": pd.Timestamp("2026-01-07"), "factor": 0.05}])
+    plans = {PLAN_DAY.date(): [_plan()]}
+    r = track.track_record(plans, px, bench, settings, acts).iloc[0]
+    assert (r["outcome"], r["qty"], r["days"]) == ("target", 2000, 4)
+    assert r["r"] == pytest.approx(2.0) and r["exit"] == pytest.approx(5.5)
+    assert plans[PLAN_DAY.date()][0]["stop"] == 95.0                    # the saved plan is untouched

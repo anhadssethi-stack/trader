@@ -79,3 +79,11 @@ def test_daily_run_uses_the_app_watchlist(tmp_path):
     hits = [a for a in run.alerts_new if a["kind"] == "price_level"]
     assert [a["symbol"] for a in hits] == [sym]
     st.close()
+
+
+def test_levels_set_before_a_split_move_with_it():
+    import pandas as pd
+    acts = pd.DataFrame([{"symbol": "A", "ex_date": pd.Timestamp("2026-12-23"), "factor": 0.05}])
+    old, new, undated = ({"symbol": "A", "below": 50000.0, "added": d} for d in ("2026-12-01", "2026-12-23", "settings"))
+    out = wl.in_todays_terms([old, new, undated], acts)
+    assert [e["below"] for e in out] == [2500.0, 50000.0, 50000.0]

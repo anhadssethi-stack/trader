@@ -15,6 +15,8 @@ Rules (fixed in advance, the same for every plan, so the result can't be tuned a
   If the stop and the target are both inside one day's range, the stop is assumed (the cautious choice).
 - R = the move in your favour ÷ (entry − stop). ₹ P/L = the plan's quantity, after brokerage and
   taxes (same cost model as the plans), before slippage.
+- Splits and bonuses: prices, and the levels and quantity of plans made before the ex-date, are put in
+  today's share terms, so a split is never mistaken for a fall.
 - Benchmark: Nifty 500 % change from the close before entry to the exit close (or the last close for
   open plans): what you'd have got from the index over the same days.
 - Plans still running are shown with their result at the last close, and left out of the totals.
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from ..data.adjust import apply_adjustments, factor_after, shares_after
 from .trade_plan import pnl_after_costs
 
 
@@ -30,8 +33,23 @@ def _bars_after(px: pd.DataFrame, day) -> pd.DataFrame:
     return px[px["date"] > pd.Timestamp(day)]
 
 
+def in_todays_terms(plan: dict, factor: float) -> dict:
+    """The plan with its price levels multiplied, and its quantity divided, by a split/bonus factor."""
+    if factor == 1:
+        return plan
+    p = dict(plan)
+    for k in ("entry_low", "entry_high", "stop"):
+        if p.get(k) is not None:
+            p[k] = p[k] * factor
+    if (p.get("t1") or {}).get("price") is not None:
+        p["t1"] = {**p["t1"], "price": p["t1"]["price"] * factor}
+    p["qty"] = shares_after(p.get("qty") or 0, factor)
+    return p
+
+
 def follow(plan: dict, plan_day, px: pd.DataFrame, max_days: int) -> dict:
-    """px: one stock's raw daily bars (date, open, high, low, close), sorted by date."""
+    """px: one stock's daily bars (date, open, high, low, close) in the same share terms as the plan,
+    sorted by date."""
     long_ = plan["side"] == "long"
     stop, t1 = plan.get("stop"), (plan.get("t1") or {}).get("price")
     out = {"symbol": plan["symbol"], "signal": plan["signal"], "side": plan["side"], "plan_day": pd.Timestamp(plan_day),
@@ -70,13 +88,14 @@ def _close(out, d, price, how, days):
     return {**out, "status": "closed", "outcome": how, "exit_date": d, "exit": float(price), "days": days}
 
 
-def track_record(plans_by_day: dict, prices: pd.DataFrame, bench: pd.DataFrame, settings) -> pd.DataFrame:
+def track_record(plans_by_day: dict, prices: pd.DataFrame, bench: pd.DataFrame, settings,
+                 actions: pd.DataFrame | None = None) -> pd.DataFrame:
     """plans_by_day: {plan_day: [plan dicts]}; prices: raw bars for the plans' symbols
-    (symbol, date, open, high, low, close); bench: Nifty 500 (date, close)."""
+    (symbol, date, open, high, low, close); bench: Nifty 500 (date, close); actions: splits/bonuses
+    (symbol, ex_date, factor)."""
     max_days = int(settings["backtest"]["max_hold_days"])
     costs = settings["costs"]
-    prices = prices.copy()
-    prices["date"] = pd.to_datetime(prices["date"])
+    prices = apply_adjustments(prices, actions)
     by_sym = {s: g.sort_values("date") for s, g in prices.groupby("symbol")}
     b = bench[["date", "close"]].copy()
     b["date"] = pd.to_datetime(b["date"])
@@ -89,6 +108,7 @@ def track_record(plans_by_day: dict, prices: pd.DataFrame, bench: pd.DataFrame, 
             k = (p["symbol"], p["side"])
             if k in busy and (busy[k] is None or busy[k] >= pd.Timestamp(day)):
                 continue
+            p = in_todays_terms(p, factor_after(actions, p["symbol"], day))
             r = follow(p, day, by_sym.get(p["symbol"], pd.DataFrame(columns=["date", "open", "high", "low", "close"])),
                        max_days)
             if r["status"] in ("closed", "open"):
@@ -159,4 +179,4 @@ def load(store, settings) -> pd.DataFrame:
                  f"WHERE symbol IN ({','.join('?' * len(syms))}) AND series IN ({','.join('?' * len(ser))}) "
                  f"AND date >= ? GROUP BY symbol, date", [*syms, *ser, min(days)])
     bench = store.index_prices(settings["benchmark"]["index_name"])
-    return track_record(plans, px, bench, settings)
+    return track_record(plans, px, bench, settings, store.corp_actions(syms))

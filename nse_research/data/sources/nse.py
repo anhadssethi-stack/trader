@@ -14,7 +14,8 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from ..http import HttpClient
+from ..adjust import purpose_factor
+from ..http import HttpClient, NotFound
 from .base import (DELIVERY_COLS, INDEX_COLS, PRICE_COLS, finish, normalise_columns, to_num)
 
 ARCHIVE = "https://nsearchives.nseindia.com"
@@ -239,6 +240,59 @@ class NseIndexClose:
             "source": "nse_index_close",
         })
         return finish(out, INDEX_COLS)
+
+
+# ---------------------------------------------------------------- corporate actions
+class NseCorpActionFile:
+    """The bcDDMMYYYY.csv file inside NSE's daily PR zip: every corporate action with its
+    exact terms, from today's ex-dates to several days ahead."""
+    name = "nse_corp_file"
+    kind = "corp_action"
+    COLS = ["symbol", "ex_date", "factor", "source", "purpose"]
+
+    def __init__(self, http: HttpClient):
+        self.http = http
+
+    @staticmethod
+    def url(d: date) -> str:
+        return f"{ARCHIVE}/archives/equities/bhavcopy/pr/PR{d:%d%m%y}.zip"
+
+    def fetch_day(self, d: date) -> pd.DataFrame:
+        """Splits and bonuses listed in day d's file (ex-dates on and after d)."""
+        path = self.http.cache_dir / f"nse/corp/{d:%Y}/{d:%Y%m%d}.csv"
+        if path.exists() and path.stat().st_size > 0:
+            return self.parse(path.read_bytes())
+        # Only the small csv is kept: the zip is ~0.6 MB a day, nearly all of it other reports.
+        with zipfile.ZipFile(io.BytesIO(self.http.get(self.url(d)))) as z:
+            name = next((n for n in z.namelist() if n.lower().rsplit("/", 1)[-1].startswith("bc")
+                         and n.lower().endswith(".csv")), None)
+            if name is None:
+                raise NotFound(f"no corporate-action file inside {self.url(d)}")
+            data = z.read(name)
+        out = self.parse(data)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        return out
+
+    @classmethod
+    def parse(cls, raw: bytes, series: tuple[str, ...] = ("EQ", "BE", "BZ")) -> pd.DataFrame:
+        df = pd.read_csv(io.BytesIO(raw), dtype=str, skipinitialspace=True, encoding="latin-1",
+                         keep_default_na=False)
+        df.columns = [str(c).strip().upper() for c in df.columns]
+        df = df.apply(lambda c: c.str.strip())
+        df = df[df["SERIES"].isin(series)]
+        # 2026-12-23 in current files, 12/07/2021 in older ones
+        iso = pd.to_datetime(df["EX_DT"], format="%Y-%m-%d", errors="coerce")
+        df = df.assign(ex=iso.fillna(pd.to_datetime(df["EX_DT"], format="%d/%m/%Y", errors="coerce")),
+                       factor=[purpose_factor(p) for p in df["PURPOSE"]])
+        # The same action is repeated for each series; a split and a bonus on one day are two lines.
+        df = df.dropna(subset=["ex", "factor"]).drop_duplicates(["SYMBOL", "ex", "PURPOSE"])
+        rows = [{"symbol": sym, "ex_date": ex.date(), "factor": float(g["factor"].astype(float).prod()),
+                 "source": "nse_corp_file", "purpose": " + ".join(sorted(g["PURPOSE"]))}
+                for (sym, ex), g in df.groupby(["SYMBOL", "ex"])]
+        return pd.DataFrame(rows, columns=cls.COLS)
 
 
 # ---------------------------------------------------------------- lists

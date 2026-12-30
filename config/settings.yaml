@@ -34,6 +34,7 @@ data:
   index_sources: [nse_index_close, yahoo]
   corp_action_min_change: 0.02  # prev-close vs last-close gap that counts as a split/bonus
   gap_action_min: 0.4          # an overnight gap bigger than this, not flagged by NSE, is treated as a split/bonus
+  corp_file_lookback_days: 90 # read NSE's corporate-action files (exact split/bonus terms) for this many past days
   retry_window_days: 14       # daily run re-tries NSE for days that only have Yahoo data
 
 scanner:

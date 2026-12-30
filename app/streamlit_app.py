@@ -1059,8 +1059,8 @@ def page_watchlist(ov):
     from nse_research.alerts import watchlist as wlm
     st.subheader("Your price alerts (watch list)")
     st.caption("Pick a stock and a price. After each evening's run you get an alert on the day the closing price "
-               "crosses above or below your level. Prices are the actual closes you see on your broker, "
-               "not split-adjusted ones.")
+               "crosses above or below your level. Prices are the actual closes you see on your broker. "
+               "After a split or bonus, levels you set earlier are adjusted when they are checked.")
     closes = load_watch_closes()
     mine = wlm.load_file(S)
     if mine:
@@ -1113,6 +1113,11 @@ def page_watchlist(ov):
     st.caption(f"Saved in {wlm.path(S)}.")
 
 
+def _split_adjusted(trades: list[dict]) -> list[dict]:
+    from nse_research.portfolio import trades as tj
+    return (_with_store(lambda s: tj.adjusted(trades, s, S["universe"]["series"])) or trades) if trades else []
+
+
 def page_trades(_ov):
     from nse_research.portfolio import trades as tj
     st.header("My trades")
@@ -1122,7 +1127,8 @@ def page_trades(_ov):
                f"been held {S['profile'].get('holding_days_max', 180)} days.")
     book = tj.load(S)
     last = load_watch_closes()
-    tab = tj.table(book, last, S["costs"])
+    shown = _split_adjusted(book)
+    tab = tj.table(shown, last, S["costs"])
     sm = tj.summary(tab)
     c = st.columns(4)
     c[0].metric("Open trades", sm["open"], f"{_money(sm['invested'])} invested", delta_color="off")
@@ -1142,6 +1148,10 @@ def page_trades(_ov):
              "invested": "Invested ₹", "price": "Now ₹", "stop": "Stop ₹", "t1": "T1 ₹", "t2": "T2 ₹",
              "move_pct": "Move %", "pnl": "P/L ₹", "r": "R", "days": "Days", "exit_date": "Exit date",
              "exit_reason": "Why closed", "note": "Note"}
+
+    for t in shown:
+        if t.get("splits"):
+            st.info(tj.split_note(t))
 
     st.subheader("Open trades")
     o = tab[tab["status"] == "open"] if not tab.empty else tab
@@ -1165,7 +1175,7 @@ def page_trades(_ov):
             if st.form_submit_button("Close trade"):
                 try:
                     t = tj.close_trade(S, pick, xp, xd, why)
-                    pnl = tj.table([t], {}, S["costs"])["pnl"].iloc[0]
+                    pnl = tj.table(_split_adjusted([t]), {}, S["costs"])["pnl"].iloc[0]
                     st.success(f"Closed {t['symbol']}: {_money(pnl)} after costs.")
                     st.rerun()
                 except ValueError as err:
@@ -1318,7 +1328,7 @@ def page_scorecard(_ov):
         "portfolio** (Momentum page). Trades and plans count in the month they closed, after brokerage and taxes; "
         "momentum counts the change in the paper portfolio's value, open positions included. *% of capital* is "
         "the ₹ P/L ÷ your capital, the fair comparison with the index's % change. Settings: settings.yaml → scorecard.")
-    tab = tj.table(tj.load(S), load_watch_closes(), S["costs"])
+    tab = tj.table(_split_adjusted(tj.load(S)), load_watch_closes(), S["costs"])
     tr = load_track()
     bench = load_bench_df()
     mom = None

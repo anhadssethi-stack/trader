@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS flows (
 """
 
 SOURCE_RANK = {"nse_udiff": 0, "nse_legacy": 1, "nse_full_bhav": 2, "nse_index_close": 0,
-               "nse_mto": 3, "nse_prevclose": 0, "yahoo": 9, "demo": 5,
+               "nse_mto": 3, "nse_corp_file": -1, "nse_prevclose": 0, "yahoo": 9, "demo": 5,
                "gap_inferred": 10}
 
 
@@ -126,8 +126,9 @@ class Store:
         return self._upsert("index_prices", df, keep_existing)
 
     def upsert_corp_actions(self, df: pd.DataFrame) -> int:
-        """Add actions. When two sources report the same event (within 3 days, similar
-        factor) keep only the better-ranked source, so it is never applied twice."""
+        """Add actions. When two sources report the same event (the same ex-date, or within
+        3 days with a similar factor) keep only the better-ranked source, so it is never
+        applied twice."""
         if df is None or df.empty:
             return 0
         allx = pd.concat([self.corp_actions(df["symbol"].unique().tolist()), df], ignore_index=True)
@@ -137,8 +138,9 @@ class Store:
         for _, g in allx.sort_values(["rank", "ex_date"]).groupby("symbol", sort=False):
             mine: list[dict] = []
             for row in g.to_dict("records"):
-                if not any(abs((row["ex_date"] - k["ex_date"]).days) <= 3
-                           and abs(row["factor"] / k["factor"] - 1) < 0.1 for k in mine):
+                if not any(row["ex_date"] == k["ex_date"]
+                           or (abs((row["ex_date"] - k["ex_date"]).days) <= 3
+                               and abs(row["factor"] / k["factor"] - 1) < 0.1) for k in mine):
                     mine.append(row)
             kept += mine
         out = pd.DataFrame(kept)[["symbol", "ex_date", "factor", "source"]]

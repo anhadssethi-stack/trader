@@ -13,10 +13,10 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from ..settings import Settings
-from .adjust import detect_corp_actions, infer_gap_actions
+from .adjust import contradicts_prices, detect_corp_actions, infer_gap_actions
 from .http import FetchError, HttpClient, NotFound
-from .sources.nse import (NseFullBhavcopy, NseIndexClose, NseLegacyBhavcopy, NseLists, NseMto,
-                          NseUdiffBhavcopy)
+from .sources.nse import (NseCorpActionFile, NseFullBhavcopy, NseIndexClose, NseLegacyBhavcopy, NseLists,
+                          NseMto, NseUdiffBhavcopy)
 from .sources.yahoo import YahooSource
 from .store import Store
 
@@ -76,6 +76,7 @@ class Pipeline:
                 "nse_index_close": NseIndexClose(self.http),
                 "yahoo": YahooSource(cache_dir=settings.path("cache_dir")),
                 "lists": NseLists(self.http),
+                "nse_corp_file": NseCorpActionFile(self.http),
             }
         self.src = sources
 
@@ -221,6 +222,10 @@ class Pipeline:
                 self.store.log_fetch(day, "prices", "all", "holiday", 0, "no file from any source")
                 rep.prices[day] = "holiday"
 
+        # Exact split/bonus terms first; the price-based checks below only fill what's missing.
+        if use_nse:
+            rep.corp_actions_found += len(self.official_corp_actions())
+
         # Re-check splits from the earliest new day, or from where an interrupted run stopped.
         checked = self.store.get_meta("ca_checked_through")
         since = min(rep.prices) if rep.prices else None
@@ -229,7 +234,7 @@ class Pipeline:
         elif since:
             since = date(1990, 1, 1)
         if since:
-            rep.corp_actions_found = self.refresh_corp_actions(since)
+            rep.corp_actions_found += self.refresh_corp_actions(since)
             last = self.store.last_price_date()
             if last:
                 self.store.set_meta("ca_checked_through", pd.Timestamp(last).date().isoformat())
@@ -268,6 +273,67 @@ class Pipeline:
         for day in set(ix["date"]):
             rep.index[day] = "yahoo"
 
+    def official_corp_actions(self, since: date | None = None) -> pd.DataFrame:
+        """Store splits/bonuses from NSE's corporate-action files for every stored price day
+        since `since` (default: the last corp_file_lookback_days) not read yet. They replace
+        estimates already stored for the same ex-date. Returns the new or changed ones."""
+        src = self.src.get("nse_corp_file")
+        last = self.store.last_price_date()
+        none = pd.DataFrame(columns=["symbol", "ex_date", "factor", "source"])
+        if src is None or last is None:
+            return none
+        since = since or last - timedelta(days=int(self.s["data"].get("corp_file_lookback_days", 90)))
+        done = {pd.Timestamp(x).date() for x in self.store.q(
+            "SELECT DISTINCT day FROM fetch_log WHERE dataset='corp_file' AND status='ok'")["day"]}
+        latest, found, failed = None, [], 0
+        for day in sorted(d for d in self.store.stored_days("prices") if d >= since):
+            if day in done and day < last - timedelta(days=7):
+                continue                          # recent files are re-read (from the cache) for `latest`
+            try:
+                latest = src.fetch_day(day)
+                failed = 0
+                if day not in done:
+                    self.store.log_fetch(day, "corp_file", src.name, "ok", len(latest))
+            except NotFound as e:
+                self.store.log_fetch(day, "corp_file", src.name, "not_found", 0, str(e))
+            except Exception as e:  # noqa: BLE001 - parse errors too
+                failed += 1
+                self.store.log_fetch(day, "corp_file", src.name, "error", 0, f"{type(e).__name__}: {e}")
+                log.warning("NSE corporate-action file for %s failed: %s", day, e)
+                if failed >= 2:                   # NSE unreachable: don't hold up the run, retry next time
+                    break
+            # A day without its own file uses the one before it, which already lists the day's ex-dates.
+            if latest is not None:
+                found.append(latest[latest["ex_date"] == day])
+        acts = pd.concat(found, ignore_index=True) if found else none
+        if acts.empty:
+            return none
+        acts = acts.drop_duplicates(["symbol", "ex_date"], keep="last")
+        px = self.store.raw_prices(acts["symbol"].unique().tolist(), min(acts["ex_date"]) - timedelta(days=15),
+                                   self.s["universe"]["series"])
+        px["date"] = pd.to_datetime(px["date"])
+        have = {(r.symbol, pd.Timestamp(r.ex_date).date()): r.factor
+                for r in self.store.corp_actions(acts["symbol"].unique().tolist()).itertuples()
+                if r.source == src.name}
+        keep = []
+        for r in acts.itertuples():
+            p, ex = px[px["symbol"] == r.symbol], pd.Timestamp(r.ex_date)
+            before, on = p[p["date"] < ex], p[p["date"] == ex]
+            if len(before) and len(on) and contradicts_prices(r.factor, before["close"].iloc[-1], on["open"].iloc[0]):
+                self.store.log_fetch(r.ex_date, "corp_action", src.name, "ignored", 0,
+                                     f"{r.symbol} {r.purpose}: the price didn't move with it")
+                log.warning("%s %s on %s ignored: the price didn't move with it", r.symbol, r.purpose, r.ex_date)
+                continue
+            if abs(have.get((r.symbol, r.ex_date), 0) - r.factor) > 1e-9:
+                keep.append(r)
+                self.store.log_fetch(r.ex_date, "corp_action", src.name, "ok", 1,
+                                     f"{r.symbol} {r.purpose}: factor {r.factor:.6g}")
+        if not keep:
+            return none
+        new = pd.DataFrame(keep)[["symbol", "ex_date", "factor", "source"]]
+        self.store.upsert_corp_actions(new)
+        return new
+
     def refresh_corp_actions(self, since: date) -> int:
         """Detect splits/bonuses from NSE prev-close for rows on/after `since`."""
         start = since - timedelta(days=15)
@@ -292,12 +358,13 @@ class Pipeline:
         # previous stored day per symbol, computed in the database (whole history is large)
         rows = self.store.q(f"""
             WITH p AS (
-                SELECT symbol, date, open, close, prev_close,
+                SELECT symbol, date, open, close, prev_close, isin,
                        row_number() OVER (PARTITION BY symbol, date ORDER BY
                            CASE series {" ".join(f"WHEN '{s}' THEN {i}" for i, s in enumerate(series))} END) AS rn
                 FROM prices WHERE series IN ({ph})),
             q AS (
-                SELECT symbol, date, open, prev_close,
+                SELECT symbol, date, open, prev_close, isin,
+                       lag(isin) OVER (PARTITION BY symbol ORDER BY date) AS last_isin,
                        lag(close) OVER (PARTITION BY symbol ORDER BY date) AS last_close,
                        lag(date) OVER (PARTITION BY symbol ORDER BY date) AS last_date
                 FROM p WHERE rn = 1)

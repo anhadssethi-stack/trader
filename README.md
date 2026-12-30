@@ -156,11 +156,22 @@ on the **Data health** page.
 
 ### Split and bonus adjustment
 
-Raw prices are stored exactly as published. On an ex-date, NSE publishes the *adjusted*
-previous close, so `factor = prev_close(ex-date) / close(previous day)` recovers the split or
-bonus ratio without a separate corporate-actions feed. These factors are applied when data is
-read, and the chart page lists the ones it used. Ordinary dividends are not adjusted, which
-matches how NSE reports prices.
+Raw prices are stored exactly as published. Each split or bonus becomes a factor, taken from the
+first of these that has it:
+
+1. **NSE's daily corporate-action file** (`bc…csv` in the PR zip), which gives the exact terms:
+   a 3:1 bonus is 1/4, a split from ₹10 to ₹2 is 1/5. The daily run reads any file from the last
+   90 days it hasn't read yet (`data.corp_file_lookback_days`). An action the price clearly
+   didn't follow, such as a postponed split, is ignored and logged.
+2. **NSE's previous close**, when the price file carries an adjusted one on the ex-date:
+   `prev_close(ex-date) / close(previous day)`. A changed ISIN confirms it for a stock that stopped
+   trading for a few days first.
+3. **An overnight gap of more than 40%.** This is only an estimate, because it includes that
+   day's real move.
+
+The factors are applied when data is read: to prices, to the trades on My trades, to past plans
+on the Track record page and to price alerts. The chart page lists the ones it used. Ordinary
+dividends, rights issues and small demergers are not adjusted.
 
 ---
 
@@ -261,8 +272,12 @@ adjusted (`data.gap_action_min`). The daily update does this automatically for n
 history already stored, run once:
 
 ```bash
-python -m nse_research.cli repair-splits
+python -m nse_research.cli repair-splits                       # large gaps only
+python -m nse_research.cli repair-splits --since 2025-12-01    # also NSE's exact terms from that day
 ```
+
+`--since` also finds the smaller bonuses (1:2, 1:3, 1:4 and so on) that move the price by less than
+40%. It downloads one 0.6 MB file per trading day, so a year takes a few minutes.
 
 Run `python -m nse_research.cli check-data` after a backfill. It lists one-day moves above 25% in
 split-adjusted prices (usually a split or bonus that wasn't detected) and the backtest trades
@@ -508,7 +523,8 @@ and/or "below" price and an optional note. Or press **Watch this plan** on a BUY
 plan to watch its stop and target 1. The list is saved in `data/watchlist.yaml`, next to the
 database and out of git. Adding a stock again replaces its levels. Entries under
 `alerts.watchlist` in `settings.local.yaml` still work too. Levels are actual closing prices,
-as your broker shows them, not split-adjusted ones.
+as your broker shows them. After a split or bonus, a level set earlier is moved to the new
+share terms (entries in settings files have no date, so change those yourself).
 
 Each alert is stored once per day, so rerunning the day doesn't send it twice. Channels:
 
@@ -547,10 +563,16 @@ After each daily run a `trade_exit` alert fires, once per trade and event, when:
 
 | Event | Rule |
 |---|---|
-| stop | the day's low (long) / high (short) reached your stop |
-| t1 / t2 | the day's high (long) / low (short) reached target 1 / 2 (a gap through T2 sends only T2) |
+| stop | a day's low (long) / high (short) reached your stop |
+| t1 / t2 | a day's high (long) / low (short) reached target 1 / 2 (a gap through T2 sends only T2) |
 | flip | today's plan for the stock points the other way (SELL on a long, BUY on a short) |
 | time | the trade has been open `profile.holding_days_max` days |
+| split | the stock had a split or bonus: the alert gives your new share count, entry, stop and targets |
+
+Every day since your entry is checked on every run, so a stop or target reached on a day whose
+prices loaded late still raises an alert, with the date it happened. After a split or bonus the trade is
+shown in the new share terms (`data/trades.yaml` keeps what you recorded), and an earlier alert that
+only the split caused is cleared.
 
 These are end-of-day checks on daily highs and lows, not live prices: a stop can be hit
 during the day well before the evening alert, so place a stop order with your broker too.
@@ -566,6 +588,7 @@ with money. The rules are fixed in advance and the same for every plan (`nse_res
 | Entry | The next trading day's open, only if it opens inside the entry zone. Otherwise the plan is **not filled** and left out of the results, as the plan tells you to skip it. |
 | Repeats | While a plan for the same stock and direction is still being followed, a repeat signal is not counted again. |
 | Exit | Whichever comes first: the stop, target 1, or the close after `backtest.max_hold_days` (60) trading days. A gap through the stop or target exits at that day's open. If the stop and target are both inside one day's range, the stop is assumed. |
+| Splits | Prices, levels and quantity of plans made before the ex-date are put in the new share terms. |
 | R | Move in your favour ÷ (entry − stop). +1R = made what it risked, −1R = hit the stop. |
 | ₹ P/L | The plan's quantity, after brokerage and taxes, before slippage. |
 | vs Nifty 500 | The index's % change over the same days (close before entry to the exit close). |
