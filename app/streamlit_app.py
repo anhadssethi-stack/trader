@@ -273,6 +273,7 @@ def show_reasons(row):
         if view is not None and not view.table.empty and row.get("industry") in set(view.table["sector"]):
             sec = view.table[view.table["sector"] == row.get("industry")].iloc[0].to_dict()
         st.markdown("**Trade plan**")
+        paper_only_banner("This plan is")
         show_plan(build_plan(row, S, load_bt_summary(), f, sec))
 
 
@@ -912,11 +913,22 @@ def took_trade_form(p):
                     st.error(str(err))
 
 
+def paper_only_banner(what="These plans are"):
+    from nse_research.alerts.rules import plans_paper_only
+    if plans_paper_only(S):
+        st.error(f"**Paper only: don't trade {'these' if what.startswith('These') else 'this'} with real money.** "
+                 f"{what} still made and tracked every day (Track record page), but the live plans were losing "
+                 "money at the last review (21 Dec 2026) and no filter or learning model tested then fixed them. "
+                 "Setting: settings.yaml → plan_status.paper_only.", icon="📝")
+
+
 def show_plan(p):
     from nse_research.backtest.setups import SETUP_BY_ID as SB
     icon = {"BUY": "🟢", "SELL": "🔴", "AVOID": "⚪"}[p.signal]
     side = {"long": "long (cash delivery)", "short": "short (stock futures)"}.get(p.side, "")
-    st.markdown(f"### {icon} {p.signal} {p.symbol}" + (f" · {side}" if side else ""))
+    from nse_research.alerts.rules import plans_paper_only
+    paper_tag = " · PAPER ONLY" if p.signal != "AVOID" and plans_paper_only(S) else ""
+    st.markdown(f"### {icon} {p.signal} {p.symbol}" + (f" · {side}" if side else "") + paper_tag)
     if p.avoid:
         st.error("**Why AVOID**\n" + "\n".join(f"- {a}" for a in p.avoid))
     if p.reasons:
@@ -976,6 +988,7 @@ def show_plan(p):
 def page_plans(ov):
     from nse_research.plans.trade_plan import plans_table
     st.header("Trade plans")
+    paper_only_banner()
     scan = ov["scan"]
     if scan.empty:
         st.info("No scan yet. Run `python -m nse_research.cli daily` (see README).")
@@ -1046,8 +1059,8 @@ def page_watchlist(ov):
     from nse_research.alerts import watchlist as wlm
     st.subheader("Your price alerts (watch list)")
     st.caption("Pick a stock and a price. After each evening's run you get an alert on the day the closing price "
-               "crosses above or below your level. Prices are the actual closes you see on your broker, "
-               "not split-adjusted ones.")
+               "crosses above or below your level. Prices are the actual closes you see on your broker. "
+               "After a split or bonus, levels you set earlier are adjusted when they are checked.")
     closes = load_watch_closes()
     mine = wlm.load_file(S)
     if mine:
@@ -1100,6 +1113,11 @@ def page_watchlist(ov):
     st.caption(f"Saved in {wlm.path(S)}.")
 
 
+def _split_adjusted(trades: list[dict]) -> list[dict]:
+    from nse_research.portfolio import trades as tj
+    return (_with_store(lambda s: tj.adjusted(trades, s, S["universe"]["series"])) or trades) if trades else []
+
+
 def page_trades(_ov):
     from nse_research.portfolio import trades as tj
     st.header("My trades")
@@ -1109,7 +1127,8 @@ def page_trades(_ov):
                f"been held {S['profile'].get('holding_days_max', 180)} days.")
     book = tj.load(S)
     last = load_watch_closes()
-    tab = tj.table(book, last, S["costs"])
+    shown = _split_adjusted(book)
+    tab = tj.table(shown, last, S["costs"])
     sm = tj.summary(tab)
     c = st.columns(4)
     c[0].metric("Open trades", sm["open"], f"{_money(sm['invested'])} invested", delta_color="off")
@@ -1129,6 +1148,10 @@ def page_trades(_ov):
              "invested": "Invested ₹", "price": "Now ₹", "stop": "Stop ₹", "t1": "T1 ₹", "t2": "T2 ₹",
              "move_pct": "Move %", "pnl": "P/L ₹", "r": "R", "days": "Days", "exit_date": "Exit date",
              "exit_reason": "Why closed", "note": "Note"}
+
+    for t in shown:
+        if t.get("splits"):
+            st.info(tj.split_note(t))
 
     st.subheader("Open trades")
     o = tab[tab["status"] == "open"] if not tab.empty else tab
@@ -1152,7 +1175,7 @@ def page_trades(_ov):
             if st.form_submit_button("Close trade"):
                 try:
                     t = tj.close_trade(S, pick, xp, xd, why)
-                    pnl = tj.table([t], {}, S["costs"])["pnl"].iloc[0]
+                    pnl = tj.table(_split_adjusted([t]), {}, S["costs"])["pnl"].iloc[0]
                     st.success(f"Closed {t['symbol']}: {_money(pnl)} after costs.")
                     st.rerun()
                 except ValueError as err:
@@ -1211,6 +1234,7 @@ def load_track():
 def page_track(_ov):
     from nse_research.plans import track
     st.header("Track record")
+    paper_only_banner()
     mr = int(S["backtest"].get("min_trades_reliable", 30))
     st.caption(
         "How the app's own BUY and SELL plans actually did, followed forward on real prices. The rules are fixed in "
@@ -1304,7 +1328,7 @@ def page_scorecard(_ov):
         "portfolio** (Momentum page). Trades and plans count in the month they closed, after brokerage and taxes; "
         "momentum counts the change in the paper portfolio's value, open positions included. *% of capital* is "
         "the ₹ P/L ÷ your capital, the fair comparison with the index's % change. Settings: settings.yaml → scorecard.")
-    tab = tj.table(tj.load(S), load_watch_closes(), S["costs"])
+    tab = tj.table(_split_adjusted(tj.load(S)), load_watch_closes(), S["costs"])
     tr = load_track()
     bench = load_bench_df()
     mom = None
@@ -1624,6 +1648,102 @@ def page_momentum(_ov):
     st.caption(DISCLAIMER)
 
 
+def page_learned(_ov):
+    from nse_research.momentum import learned, paper, strategy as ms
+    pr, R, bn = ms.params(S), learned.RESEARCH, S["benchmark"]["index_name"]
+    st.header("Learned list: monthly top 10 (paper only)")
+    st.caption(
+        f"A model learns from every past month which kinds of stocks did best over the next month, then picks "
+        f"{pr['top_n']} at each month-end, {_money(pr['slot_value'])} each, bought at the next open and held until "
+        "they drop off the next list. No stop. It relearns at the start of each quarter.")
+    st.error(
+        f"**Paper only.** In testing ({R['oos_period']}) it made {R['ret_low']}–{R['ret_high']}% a year with a worst "
+        f"fall of {R['dd_low']}–{R['dd_high']}%, against {R['mom_ret']}% and {R['mom_dd']}% for the plain momentum "
+        f"list. Over all of 2020–2026 the worst falls were deeper: {R['dd_all_low']}–{R['dd_all_high']}%, against "
+        f"{R['mom_dd_all']}%. Its edge over momentum was {R['edge']:+.1f} points a year, but the likely range runs from "
+        f"{R['edge_low']} to +{R['edge_high']}, so it isn't proven better. This page is the forward test.", icon="📝")
+    state = paper.load(S, learned.NAME)
+    names = {"rank": "Rank", "action": "Action", "symbol": "Stock", "score_pct": "Score", "mom_pct": "12-1 return %",
+             "close": "Close ₹", "qty": "Qty", "above_200": "Above 200 DMA", "entry_date": "Bought",
+             "entry": "Entry ₹", "price": "Now ₹", "value": "Value ₹", "pnl": "P/L ₹", "ret_pct": "Return %",
+             "exit_date": "Sold", "exit": "Exit ₹"}
+    if not state:
+        st.write("Start it and the evening run makes the first list at the next month-end close.")
+        if st.button("Start paper trading", type="primary", key="learned_start"):
+            last = _with_store(lambda s: s.last_price_date())
+            if last is not None:
+                paper.start(S, last, name=learned.NAME)
+                st.rerun()
+        st.caption(DISCLAIMER)
+        return
+    start_after = pd.Timestamp(state["start_after"])
+    days = [d for d in learned.saved_days(S) if d >= start_after]
+    if not days:
+        st.info(f"Paper trading is on. The first list is made by the evening run after the close on about "
+                f"{ms.next_month_end(start_after):%a %d %b %Y}, and the paper portfolio buys at the next open.")
+        st.caption(DISCLAIMER)
+        return
+
+    cur, prev = learned.load_list(S, days[-1]), learned.load_list(S, days[-2]) if len(days) > 1 else None
+    top = cur["ranked"].head(pr["top_n"]).copy()
+    before = list(prev["ranked"]["symbol"][:pr["top_n"]]) if prev else []
+    ch = ms.changes(list(top["symbol"]), before)
+    top["action"] = ["KEEP" if s in ch["keep"] else "BUY" for s in top["symbol"]]
+    top["qty"] = (pr["slot_value"] // top["close"]).astype(int)
+    st.subheader(f"The list from the {days[-1]:%d %b %Y} close")
+    st.markdown(f"Next list after the close on about **{ms.next_month_end(days[-1]):%a %d %b %Y}**.")
+    _mom_table(top, ["rank", "action", "symbol", "score_pct", "mom_pct", "above_200", "close", "qty"], names,
+               "learned_list")
+    if ch["sell"]:
+        st.markdown(f"**Sell**: {', '.join(ch['sell'])}")
+    made = pd.Timestamp(cur["made"])
+    st.caption(f"Score = how much better (%) than the average stock the model expects next month; use it for the "
+               f"order, not as a forecast. Made {made:%d %b %Y %H:%M} from {cur['train_months']} past months. "
+               + (f"Left out for suspect price data: {', '.join(cur['left_out_bad_data'])}."
+                  if cur["left_out_bad_data"] else ""))
+
+    st.subheader("Paper trading")
+    got = load_momentum(str((start_after - pd.Timedelta(days=40)).date()))
+    if got is None:
+        return
+    panel, bench = got
+    late = [d for d in days if pd.Timestamp(learned.load_list(S, d)["made"]).normalize() > d
+            and len(panel.dates[panel.dates > d]) and pd.Timestamp(learned.load_list(S, d)["made"])
+            > panel.dates[panel.dates > d][0] + pd.Timedelta(hours=9, minutes=15)]
+    if late:
+        st.warning("Made after the next open (the evening run was missed), so not a pure forward test for: "
+                   + ", ".join(f"{d:%b %Y}" for d in late) + ". Only prices up to the month-end were used.")
+    res = learned.simulate(S, panel, bench, days[0])
+    if not res["log"]:
+        st.info(f"Bought at the next open. Planned buys: {', '.join(top['symbol'])}.")
+        st.caption(DISCLAIMER)
+        return
+    mom = ms.simulate(panel, bench, pr, S["costs"], days[0])
+    c = st.columns(4)
+    c[0].metric("Paper P/L", _money(res["equity"].iat[-1] - pr["capital"]), f"{res['ret_pct']:+.1f}% of capital",
+                delta_color="off")
+    c[1].metric("Momentum list, same days", f"{mom['ret_pct']:+.1f}%",
+                f"{res['ret_pct'] - mom['ret_pct']:+.1f} pts vs momentum", delta_color="off")
+    if res.get("bench_ret_pct") is not None:
+        c[2].metric(f"{bn}, same days", f"{res['bench_ret_pct']:+.1f}%",
+                    f"{res['ret_pct'] - res['bench_ret_pct']:+.1f} pts vs the index", delta_color="off")
+    c[3].metric("Worst fall so far", f"{res['max_dd_pct']:.1f}%", f"momentum: {mom['max_dd_pct']:.1f}%",
+                delta_color="off")
+    st.caption("After brokerage, taxes and slippage. The momentum figure starts a fresh portfolio on the same day, "
+               "so it can differ from the Momentum page. A few months can easily be luck: judge it after a year or more.")
+    _mom_curve(res, "Learned list vs the index", "Learned (paper)")
+    if len(res["holdings"]):
+        st.markdown("**Paper holdings**")
+        _mom_table(res["holdings"], ["symbol", "entry_date", "entry", "qty", "price", "value", "pnl", "ret_pct"],
+                   names, "learned_hold")
+    if len(res["trades"]):
+        with st.expander(f"Sold positions ({len(res['trades'])})"):
+            _mom_table(res["trades"].sort_values("exit_date", ascending=False),
+                       ["symbol", "entry_date", "entry", "exit_date", "exit", "qty", "pnl", "ret_pct"], names,
+                       "learned_sold")
+    st.caption(f"Lists are saved in {learned.lists_dir(S)} and never rewritten. " + DISCLAIMER)
+
+
 def page_alerts(_ov):
     st.header("Alerts and daily runs")
     a = S["alerts"]
@@ -1688,7 +1808,7 @@ def page_settings(_ov):
 
 
 PAGES = {"Trade plans": page_plans, "My trades": page_trades, "Track record": page_track,
-         "Momentum": page_momentum,
+         "Momentum": page_momentum, "Learned list": page_learned,
          "Scorecard": page_scorecard,
          "Scanner": page_scanner, "Sectors": page_sectors,
          "Stock chart": page_chart, "Fundamentals": page_fundamentals,

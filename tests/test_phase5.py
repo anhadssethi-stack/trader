@@ -113,6 +113,9 @@ def test_new_signals():
     al = rules.new_signals(today, prev)
     assert {a["key"] for a in al} == {"B:BUY", "D:SELL"}
     assert "stop ₹95.00" in al[0]["detail"]
+    pa = rules.new_signals(today, prev, paper_only=True)
+    assert [a["key"] for a in pa] == [a["key"] for a in al]
+    assert pa[0]["title"].startswith("Paper BUY") and "PAPER ONLY" in pa[0]["detail"]
 
 
 def test_price_levels_fire_on_the_cross_only():
@@ -227,10 +230,11 @@ def test_daily_run_on_demo(tmp_path):
     st = Store(db)
     run = run_daily(s, st, now=datetime(2026, 11, 29, 20, 0), fetch=False, send=False)
     names = [x.name for x in run.steps]
-    assert names == ["scan", "sectors", "trade plans", "alerts", "scorecard", "report"]
+    assert names == ["scan", "sectors", "trade plans", "learned monthly list", "alerts", "scorecard", "report"]
     assert run.status == "ok", run.summary()
     assert next(x for x in run.steps if x.name == "scorecard").status == "ok"
     assert run.report_path.exists() and "SEBI" in run.report_path.read_text()
+    assert "BUY and SELL plans (paper only)" in run.report_path.read_text()
     assert len(st.runs()) == 1
     day, saved = st.plans_on()
     assert len(saved) == len(run.plans) > 0

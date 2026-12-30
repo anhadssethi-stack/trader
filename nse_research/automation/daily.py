@@ -1,7 +1,7 @@
 """The daily after-close run: every step in order, each one timed and logged.
 
 Steps: prices → scan → deals & FII/DII flows → shareholding slice → fundamentals slice →
-sectors → trade plans → alerts → report → notify. With daily.keep_going (the default) a
+sectors → trade plans → learned monthly list → alerts → report → notify. With daily.keep_going (the default) a
 failed step is recorded, raised as an alert, and the steps that don't need it still run.
 A step whose input failed is marked "skipped" with the reason. Every run is saved in the
 `runs` table (Alerts page) and as a Markdown report in data/reports/.
@@ -18,6 +18,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..alerts import notify, rules, watchlist
+from ..data.adjust import apply_adjustments
 from ..settings import ROOT
 
 log = logging.getLogger(__name__)
@@ -74,7 +75,8 @@ def expected_price_day(now: datetime, ready_hour: int = 18) -> date:
 
 
 def _raw_closes(store, symbols: list[str], series: list[str] | str) -> pd.DataFrame:
-    """Last two raw closes per symbol (what your broker shows), for price-level alerts."""
+    """Last two closes per symbol (what your broker shows), for price-level alerts. On a split's
+    ex-date the previous close is adjusted, so the split itself doesn't cross a level."""
     if not symbols:
         return pd.DataFrame(columns=["symbol", "close", "prev_close"])
     ser = [series] if isinstance(series, str) else list(series)
@@ -83,6 +85,7 @@ def _raw_closes(store, symbols: list[str], series: list[str] | str) -> pd.DataFr
                        SELECT symbol, date, close, row_number() OVER (PARTITION BY symbol ORDER BY date DESC) rn
                        FROM prices WHERE symbol IN ({ph}) AND series IN ({sp})) WHERE rn <= 2""",
                  [*symbols, *ser])
+    df = apply_adjustments(df, store.corp_actions(symbols))
     out = []
     for sym, g in df.sort_values("date").groupby("symbol"):
         out.append({"symbol": sym, "close": float(g["close"].iloc[-1]),
@@ -90,17 +93,19 @@ def _raw_closes(store, symbols: list[str], series: list[str] | str) -> pd.DataFr
     return pd.DataFrame(out, columns=["symbol", "close", "prev_close"])
 
 
-def _last_bars(store, symbols: list[str], series) -> dict:
-    """Latest day's raw close / high / low per symbol, for exit alerts on your trades."""
+def _bars_since(store, trades: list[dict], series) -> dict:
+    """Every stored day since each symbol's earliest entry (oldest first), split/bonus-adjusted, for
+    exit alerts. All days, not just the latest: a day's prices can load late."""
+    if not trades:
+        return {}
     ser = [series] if isinstance(series, str) else list(series)
-    ph, sp = ",".join("?" * len(symbols)), ",".join("?" * len(ser))
-    df = store.q(f"""SELECT symbol, close, high, low FROM (
-                       SELECT symbol, close, high, low,
-                              row_number() OVER (PARTITION BY symbol ORDER BY date DESC) rn
-                       FROM prices WHERE symbol IN ({ph}) AND series IN ({sp})) WHERE rn = 1""",
-                 [*symbols, *ser])
-    return {r["symbol"]: {"close": float(r["close"]), "high": float(r["high"]), "low": float(r["low"])}
-            for r in df.to_dict("records")}
+    syms = sorted({t["symbol"] for t in trades})
+    px = store.raw_prices(syms, min(date.fromisoformat(t["entry_date"]) for t in trades), ser)
+    if px.empty:
+        return {}
+    px = apply_adjustments(px, store.corp_actions(syms))
+    return {sym: g.sort_values("date")[["date", "close", "high", "low"]].to_dict("records")
+            for sym, g in px.groupby("symbol")}
 
 
 def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
@@ -206,18 +211,28 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         return ", ".join(f"{k} {v}" for k, v in n.items()) or "no candidates"
     step("trade plans", plans, needs=("scan",))
 
+    def learned_list():
+        from ..momentum import learned
+        if not (settings.get("learned") or {}).get("enabled"):
+            return "off (learned.enabled)"
+        msg, ctx["learned_made"] = learned.update(settings, store)
+        return msg
+    step("learned monthly list", learned_list, needs=("prices",))
+
     # ------------------------------------------------------------------ alerts, report, notify
     def trade_exit_alerts():
         from ..portfolio import trades as tj
         book = tj.load(settings)
-        opn = sorted({t["symbol"] for t in book if t["status"] == "open"})
+        opn = [t for t in book if t["status"] == "open"]
         if not opn:
             return []
-        bars = _last_bars(store, opn, settings["universe"]["series"])
+        before = [list(t.get("events") or []) for t in opn]
+        series = settings["universe"]["series"]
+        bars = _bars_since(store, opn, series)
         plans_today = [p.to_dict() for p in run.plans] if ctx.get("ok:trade plans") else []
-        out = tj.check_exits(book, bars, plans_today, settings["costs"],
+        out = tj.check_exits(tj.adjusted(opn, store, series), bars, plans_today, settings["costs"],
                              settings["profile"].get("holding_days_max"), run.price_day or now.date())
-        if out:
+        if [t.get("events") or [] for t in opn] != before:
             tj.save(settings, book)
         return out
 
@@ -225,11 +240,13 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         from ..smartmoney.tracker import recent_deals
         al: list[dict] = []
         if ctx.get("ok:trade plans"):
-            al += rules.new_signals([p.to_dict() for p in run.plans], ctx.get("prev_plans", []))
+            al += rules.new_signals([p.to_dict() for p in run.plans], ctx.get("prev_plans", []),
+                                    paper_only=rules.plans_paper_only(settings))
+        al += rules.learned_lists(ctx.get("learned_made") or [])
         wl = watchlist.load(settings)
         if wl:
             syms = sorted({str(w["symbol"]).upper() for w in wl})
-            al += rules.price_levels(wl, _raw_closes(store, syms, settings["universe"]["series"]))
+            al += rules.price_levels(watchlist.in_todays_terms(wl, store.corp_actions(syms)), _raw_closes(store, syms, settings["universe"]["series"]))
         al += trade_exit_alerts()
         if run.sectors is not None:
             al += rules.sector_turns(run.sectors)

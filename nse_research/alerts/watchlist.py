@@ -11,7 +11,10 @@ import os
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
 import yaml
+
+from ..data.adjust import factor_after
 
 
 def path(settings) -> Path:
@@ -67,6 +70,17 @@ def from_settings(settings) -> list[dict]:
 def load(settings) -> list[dict]:
     """Everything the daily run checks: the app's list, then any in settings files."""
     return load_file(settings) + from_settings(settings)
+
+
+def in_todays_terms(entries: list[dict], actions) -> list[dict]:
+    """Entries with levels set before a split/bonus moved to today's share terms. Entries from
+    settings files carry no date, so those are left as written."""
+    out = []
+    for e in entries:
+        day = pd.to_datetime(e.get("added"), errors="coerce")
+        f = factor_after(actions, e["symbol"], day) if not pd.isna(day) else 1.0
+        out.append(e if f == 1 else {**e, **{k: round(e[k] * f, 2) for k in ("above", "below") if k in e}})
+    return out
 
 
 def add(settings, symbol: str, above: float | None = None, below: float | None = None,

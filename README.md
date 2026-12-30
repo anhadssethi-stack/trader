@@ -156,11 +156,22 @@ on the **Data health** page.
 
 ### Split and bonus adjustment
 
-Raw prices are stored exactly as published. On an ex-date, NSE publishes the *adjusted*
-previous close, so `factor = prev_close(ex-date) / close(previous day)` recovers the split or
-bonus ratio without a separate corporate-actions feed. These factors are applied when data is
-read, and the chart page lists the ones it used. Ordinary dividends are not adjusted, which
-matches how NSE reports prices.
+Raw prices are stored exactly as published. Each split or bonus becomes a factor, taken from the
+first of these that has it:
+
+1. **NSE's daily corporate-action file** (`bc…csv` in the PR zip), which gives the exact terms:
+   a 3:1 bonus is 1/4, a split from ₹10 to ₹2 is 1/5. The daily run reads any file from the last
+   90 days it hasn't read yet (`data.corp_file_lookback_days`). An action the price clearly
+   didn't follow, such as a postponed split, is ignored and logged.
+2. **NSE's previous close**, when the price file carries an adjusted one on the ex-date:
+   `prev_close(ex-date) / close(previous day)`. A changed ISIN confirms it for a stock that stopped
+   trading for a few days first.
+3. **An overnight gap of more than 40%.** This is only an estimate, because it includes that
+   day's real move.
+
+The factors are applied when data is read: to prices, to the trades on My trades, to past plans
+on the Track record page and to price alerts. The chart page lists the ones it used. Ordinary
+dividends, rights issues and small demergers are not adjusted.
 
 ---
 
@@ -261,8 +272,12 @@ adjusted (`data.gap_action_min`). The daily update does this automatically for n
 history already stored, run once:
 
 ```bash
-python -m nse_research.cli repair-splits
+python -m nse_research.cli repair-splits                       # large gaps only
+python -m nse_research.cli repair-splits --since 2025-12-01    # also NSE's exact terms from that day
 ```
+
+`--since` also finds the smaller bonuses (1:2, 1:3, 1:4 and so on) that move the price by less than
+40%. It downloads one 0.6 MB file per trading day, so a year takes a few minutes.
 
 Run `python -m nse_research.cli check-data` after a backfill. It lists one-day moves above 25% in
 split-adjusted prices (usually a split or bonus that wasn't detected) and the backtest trades
@@ -426,6 +441,10 @@ Sectors are NSE's "Industry" for each Nifty 500 stock. A sector needs at least 3
 
 ### Trade plans (`trade_plan` in settings.yaml)
 
+**Paper only** since 30 Dec 2026 (`plan_status.paper_only`): plans are still made and tracked every day, but they are
+labelled "paper only" in the app, alerts, report and CLI, because the live plans were losing and nothing tested in
+research round 6 fixed them. Set it to `false` to remove the labels.
+
 A **candidate** is a stock where one of the backtested setups (section 4b) fired on the latest
 day. Long setups give **BUY** (cash delivery). Short setups give **SELL** (stock futures, so F&O
 stocks only).
@@ -504,7 +523,8 @@ and/or "below" price and an optional note. Or press **Watch this plan** on a BUY
 plan to watch its stop and target 1. The list is saved in `data/watchlist.yaml`, next to the
 database and out of git. Adding a stock again replaces its levels. Entries under
 `alerts.watchlist` in `settings.local.yaml` still work too. Levels are actual closing prices,
-as your broker shows them, not split-adjusted ones.
+as your broker shows them. After a split or bonus, a level set earlier is moved to the new
+share terms (entries in settings files have no date, so change those yourself).
 
 Each alert is stored once per day, so rerunning the day doesn't send it twice. Channels:
 
@@ -543,10 +563,16 @@ After each daily run a `trade_exit` alert fires, once per trade and event, when:
 
 | Event | Rule |
 |---|---|
-| stop | the day's low (long) / high (short) reached your stop |
-| t1 / t2 | the day's high (long) / low (short) reached target 1 / 2 (a gap through T2 sends only T2) |
+| stop | a day's low (long) / high (short) reached your stop |
+| t1 / t2 | a day's high (long) / low (short) reached target 1 / 2 (a gap through T2 sends only T2) |
 | flip | today's plan for the stock points the other way (SELL on a long, BUY on a short) |
 | time | the trade has been open `profile.holding_days_max` days |
+| split | the stock had a split or bonus: the alert gives your new share count, entry, stop and targets |
+
+Every day since your entry is checked on every run, so a stop or target reached on a day whose
+prices loaded late still raises an alert, with the date it happened. After a split or bonus the trade is
+shown in the new share terms (`data/trades.yaml` keeps what you recorded), and an earlier alert that
+only the split caused is cleared.
 
 These are end-of-day checks on daily highs and lows, not live prices: a stop can be hit
 during the day well before the evening alert, so place a stop order with your broker too.
@@ -562,6 +588,7 @@ with money. The rules are fixed in advance and the same for every plan (`nse_res
 | Entry | The next trading day's open, only if it opens inside the entry zone. Otherwise the plan is **not filled** and left out of the results, as the plan tells you to skip it. |
 | Repeats | While a plan for the same stock and direction is still being followed, a repeat signal is not counted again. |
 | Exit | Whichever comes first: the stop, target 1, or the close after `backtest.max_hold_days` (60) trading days. A gap through the stop or target exits at that day's open. If the stop and target are both inside one day's range, the stop is assumed. |
+| Splits | Prices, levels and quantity of plans made before the ex-date are put in the new share terms. |
 | R | Move in your favour ÷ (entry − stop). +1R = made what it risked, −1R = hit the stop. |
 | ₹ P/L | The plan's quantity, after brokerage and taxes, before slippage. |
 | vs Nifty 500 | The index's % change over the same days (close before entry to the exit close). |
@@ -588,6 +615,18 @@ filters) by their 12-month return ignoring the latest month (12-1 momentum). Hol
 - **Drawdowns**: in research the rule fell 42% (before Nov 2023) and 31% (after) from its peak. The page warns
   in red, and again when the paper portfolio is `drawdown_warn_pct` below its peak.
 - CLI: `python -m nse_research.cli momentum` prints the list.
+
+### Learned list: a monthly top 10 picked by a model, paper only (`learned` in settings.yaml)
+
+From research round 6. A boosted-tree model learns from every past month which stocks beat the others over the next
+month (34 price, volume and delivery inputs) and ranks the same liquid stocks at each month-end. In testing it did about
+as well as momentum with smaller falls, but not provably better, so it only runs on paper beside it.
+
+- The daily run makes the list on the month's last trading day (about 2 extra minutes) and saves it in
+  data/learned_lists/. A saved list is never rewritten, and the paper portfolio uses only saved lists. If that evening's
+  run is missed, the next one makes the list from prices up to the month-end only, and the page says it was late.
+- The recipe is fixed in momentum/learned.py. The start date is in data/learned_paper.yaml.
+- Stocks with an unexplained split-size price jump in the last year are left out.
 
 ### Scorecard: your trades, the app's plans and momentum vs Nifty 500, month by month (`scorecard` in settings.yaml)
 
@@ -668,6 +707,7 @@ nse_research/
   plans/trade_plan.py         BUY/SELL/AVOID, entry, stop, targets, sizing, ₹ P/L, history
   momentum/strategy.py        monthly 12-1 momentum top 10: ranking, rebalance changes, simulation
   momentum/paper.py           paper-trading start date (data/momentum_paper.yaml)
+  momentum/learned.py         learned monthly list: inputs, model, saved lists, paper portfolio
   scorecard.py                monthly scorecard: your trades, app plans, momentum paper vs Nifty 500
   scenarios/forward.py        bull/base/bear scenarios: trend view and earnings/valuation view
   alerts/rules.py             alert rules (new signals, price levels, sector turns, deals, run problems)
@@ -732,7 +772,7 @@ delisted stay in the history (useful against survivorship bias in Phase 2).
    page, a sector marked Leading should have outperformed the Nifty 500 over 3 months (RS > 0)
    and by more than it did a month ago.
 3. Run `python -m nse_research.cli backtest` if the stored backtest is older than the setups,
-   then open **Trade plans**. For one BUY, check by hand: stop = close − 2 × ATR,
+   then open **Trade plans**. For one BUY, check by hand: stop = close − 3 × ATR,
    T2 = close + 3 × (close − stop), quantity = min(₹1,00,000 ÷ (close − stop), ₹5,00,000 ÷ close).
 4. Every plan shows its reasons, each AVOID shows why, and each hit rate names its number of trades.
 

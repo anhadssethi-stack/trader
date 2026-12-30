@@ -8,9 +8,13 @@ opens the database read-only, so it writes here instead). Each trade:
 
 P/L is after brokerage and taxes (the same cost model as the trade plans), before slippage.
 Open trades are valued at the latest closing price: this is end-of-day data, not live quotes.
+
+The file keeps each trade as you recorded it. After a split or bonus, `adjusted` works out the
+trade in today's share terms (more shares, lower prices, the same money) whenever it is read.
 """
 from __future__ import annotations
 
+import math
 import os
 from datetime import date
 from pathlib import Path
@@ -18,6 +22,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from ..data.adjust import actions_after, shares_after
 from ..plans.trade_plan import pnl_after_costs
 
 EXIT_REASONS = ["Target 1", "Target 2", "Stop loss", "Signal changed", "Time limit", "My own decision"]
@@ -99,8 +104,59 @@ def delete_trade(settings, trade_id: str) -> bool:
     return len(keep) < len(trades)
 
 
+def adjusted(trades: list[dict], store, series) -> list[dict]:
+    """Trades in today's share terms (closed trades: the exit day's). Trades with a split or bonus since
+    entry come back as copies with `splits` and `recorded` (your original numbers) added; they share
+    their `events` list with the original, so alerts recorded on a copy are saved with the original."""
+    syms = sorted({t["symbol"] for t in trades})
+    actions = store.corp_actions(syms) if syms else None
+    series = [series] if isinstance(series, str) else list(series)
+    out = []
+    for t in trades:
+        acts = actions_after(actions, t["symbol"], t["entry_date"], None if t["status"] == "open" else t["exit_date"])
+        f = math.prod(a["factor"] for a in acts)
+        if not acts or _recorded_after_split(t, f, store, series):
+            out.append(t)
+            continue
+        c = {**t, "events": t.setdefault("events", []),
+             "splits": [{"ex_date": str(pd.Timestamp(a["ex_date"]).date()), "factor": a["factor"],
+                         "estimated": a["source"] == "gap_inferred"} for a in acts],
+             "recorded": {k: t.get(k) for k in ("entry_price", "qty", "stop", "t1", "t2")},
+             "entry_price": t["entry_price"] * f, "qty": shares_after(t["qty"], f)}
+        for k in ("stop", "t1", "t2"):
+            c[k] = None if t.get(k) is None else round(t[k] * f, 2)
+        out.append(c)
+    return out
+
+
+def _recorded_after_split(t: dict, factor: float, store, series: list[str]) -> bool:
+    """True if the entry price you typed is already split-adjusted (brokers show an adjusted average
+    price after the ex-date), judged against the actual price on the entry day."""
+    b = store.q(f"SELECT high, low, close FROM prices WHERE symbol = ? AND date <= ? AND series IN "
+                f"({','.join('?' * len(series))}) ORDER BY date DESC LIMIT 1", [t["symbol"], t["entry_date"], *series])
+    if b.empty:
+        return False
+    e, hi, lo, close = t["entry_price"], *(float(x) for x in b.iloc[0])
+    if lo * 0.99 <= e <= hi * 1.01:
+        return False
+    return abs(math.log(e / (close * factor))) < abs(math.log(e / close))
+
+
+def split_note(t: dict) -> str:
+    """One plain sentence on what a split/bonus did to an `adjusted` trade."""
+    r, days = t["recorded"], " and ".join(f"{date.fromisoformat(s['ex_date']):%d %b %Y}" for s in t["splits"])
+    s = (f"{t['symbol']} had a split or bonus on {days}: your {r['qty']:,} shares at {_money(r['entry_price'])} "
+         f"are now {t['qty']:,} at {_money(t['entry_price'])}")
+    lv = [f"{n} {_money(t[k])}" for k, n in (("stop", "stop"), ("t1", "target 1"), ("t2", "target 2"))
+          if t.get(k) is not None]
+    s += (", with " + ", ".join(lv) if lv else "") + "."
+    if any(x["estimated"] for x in t["splits"]):
+        s += " This is estimated from the price drop: check the share count with your broker."
+    return s
+
+
 def table(trades: list[dict], last: dict, costs_cfg: dict) -> pd.DataFrame:
-    """One row per trade with P/L. last: symbol -> latest close (raw)."""
+    """One row per trade with P/L. trades: from `adjusted`. last: symbol -> latest close (raw)."""
     rows = []
     for t in trades:
         is_open = t["status"] == "open"
@@ -137,11 +193,33 @@ def _money(x) -> str:
     return f"-₹{-x:,.2f}" if x < 0 else f"₹{x:,.2f}"
 
 
+def _day(b: dict) -> str:
+    return f"{pd.Timestamp(b['date']):%d %b %Y}"
+
+
+def _level_hits(t: dict, bars: list[dict]) -> dict:
+    """The first bar on which each level was reached: {"stop"|"t1"|"t2": bar}. After the stop was reached
+    you should be out, so a target reached later only counts if it is on the latest bar."""
+    long_, hits = t["side"] == "long", {}
+    for b in bars:
+        hi, lo = b.get("high") or b["close"], b.get("low") or b["close"]
+        out_already = "stop" in hits
+        if t.get("stop") is not None and "stop" not in hits and (lo <= t["stop"] if long_ else hi >= t["stop"]):
+            hits["stop"] = b
+        for k in ("t1", "t2"):
+            if t.get(k) is not None and k not in hits and (hi >= t[k] if long_ else lo <= t[k]) \
+                    and (not out_already or b is bars[-1]):
+                hits[k] = b
+    return hits
+
+
 def check_exits(trades: list[dict], bars: dict, plans: list[dict], costs_cfg: dict,
                 max_days: int | None = None, today: date | None = None) -> list[dict]:
-    """Exit alerts for open trades. bars: symbol -> {close, high, low} for the latest day (raw prices).
-    plans: today's saved plans. Each event (stop, t1, t2, flip, time) fires once per trade: it is
-    recorded in the trade's `events`, so the caller must save `trades` afterwards."""
+    """Exit alerts for open trades. trades: from `adjusted`. bars: symbol -> every day's {date, close, high,
+    low} since entry, oldest first, split-adjusted. All days are checked on every run, so a stop or target
+    reached on a day whose prices loaded late is still caught. plans: today's saved plans. Each event (stop,
+    t1, t2, flip, time, split) fires once per trade: it is recorded in the trade's `events`, so the caller
+    must save the trades afterwards."""
     from ..alerts.rules import alert
     out = []
     opp = {"long": "SELL", "short": "BUY"}
@@ -149,24 +227,49 @@ def check_exits(trades: list[dict], bars: dict, plans: list[dict], costs_cfg: di
     for t in trades:
         if t["status"] != "open":
             continue
-        b = bars.get(t["symbol"])
+        bs = [b for b in bars.get(t["symbol"]) or []
+              if "date" not in b or pd.Timestamp(b["date"]) >= pd.Timestamp(t["entry_date"])]
+        last = bs[-1] if bs else None
         ev = t.setdefault("events", [])
         long_ = t["side"] == "long"
         found = []
-        if b:
-            hi, lo, close = b.get("high") or b["close"], b.get("low") or b["close"], b["close"]
-            if t.get("stop") is not None and (lo <= t["stop"] if long_ else hi >= t["stop"]):
+        hits = _level_hits(t, bs)
+        if t.get("splits") and bs:
+            # A level "reached" only because of the split was a false alert: forget it, so a real one still fires.
+            wrong = [k for k in ("stop", "t1", "t2") if k in ev and k not in hits
+                     and not (k == "t1" and "t2" in hits)]
+            for k in wrong:
+                ev.remove(k)
+            key = "split:" + t["splits"][-1]["ex_date"]
+            if key not in ev:
+                found.append((key, f"{t['symbol']}: split or bonus — your trade is adjusted",
+                              split_note(t) + " Check that any stop or target order with your broker uses the new "
+                              "prices." + (" An earlier stop or target alert for this trade was caused by the "
+                                           "split: ignore it." if wrong else "")))
+        if "stop" in hits:
+            b = hits["stop"]
+            side, px = ("low", b.get("low") or b["close"]) if long_ else ("high", b.get("high") or b["close"])
+            if b is last:
                 found.append(("stop", f"{t['symbol']}: stop {_money(t['stop'])} reached — exit",
-                              f"Today's {'low' if long_ else 'high'} {_money(lo if long_ else hi)}, "
-                              f"close {_money(close)}."))
-            for k, name in (("t2", "Target 2"), ("t1", "Target 1")):
-                lvl = t.get(k)
-                if lvl is not None and (hi >= lvl if long_ else lo <= lvl) and k not in ev:
-                    found.append((k, f"{t['symbol']}: {name} {_money(lvl)} reached — take profit",
-                                  f"Today's {'high' if long_ else 'low'} {_money(hi if long_ else lo)}, "
-                                  f"close {_money(close)}."))
-                    if k == "t2" and "t1" not in ev:
-                        ev.append("t1")          # T2 implies T1; don't send both
+                              f"Today's {side} {_money(px)}, close {_money(b['close'])}."))
+            else:
+                did = "sold" if long_ else "bought back"
+                found.append(("stop", f"{t['symbol']}: stop {_money(t['stop'])} was reached on {_day(b)} — "
+                                      f"check if your broker {did}, or exit",
+                              f"That day's {side} {_money(px)}. Latest close {_money(last['close'])}."))
+        for k, name in (("t2", "Target 2"), ("t1", "Target 1")):
+            if k not in hits or k in ev:
+                continue
+            b = hits[k]
+            side, px = ("high", b.get("high") or b["close"]) if long_ else ("low", b.get("low") or b["close"])
+            if b is last:
+                found.append((k, f"{t['symbol']}: {name} {_money(t[k])} reached — take profit",
+                              f"Today's {side} {_money(px)}, close {_money(b['close'])}."))
+            else:
+                found.append((k, f"{t['symbol']}: {name} {_money(t[k])} was reached on {_day(b)} — review the trade",
+                              f"That day's {side} {_money(px)}. Latest close {_money(last['close'])}."))
+            if k == "t2" and "t1" not in ev:
+                ev.append("t1")          # T2 implies T1; don't send both
         if sig.get(t["symbol"]) == opp[t["side"]]:
             found.append(("flip", f"{t['symbol']}: the app now says {opp[t['side']]} — consider exiting",
                           "Today's trade plan for this stock points the other way."))
@@ -177,8 +280,9 @@ def check_exits(trades: list[dict], bars: dict, plans: list[dict], costs_cfg: di
             if k in ev:
                 continue
             ev.append(k)
-            if b:
-                pnl = pnl_after_costs(t["entry_price"], b["close"], t["qty"], t["side"], costs_cfg)
-                detail += f" Your P/L at the close: {_money(pnl)} on {t['qty']:,} shares."
+            if last:
+                pnl = pnl_after_costs(t["entry_price"], last["close"], t["qty"], t["side"], costs_cfg)
+                detail += f" Your P/L at the {'' if k in hits and hits[k] is last else 'latest '}close: " \
+                          f"{_money(pnl)} on {t['qty']:,} shares."
             out.append(alert("trade_exit", f"{t['id']}:{k}", title, detail, t["symbol"]))
     return out

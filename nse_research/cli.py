@@ -61,7 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("symbol")
     sub.add_parser("health")
     sub.add_parser("check-data")
-    sub.add_parser("repair-splits")
+    rs = sub.add_parser("repair-splits")
+    rs.add_argument("--since", type=date.fromisoformat,
+                    help="also read NSE's corporate-action files (exact terms) from this day, YYYY-MM-DD")
     sub.add_parser("demo")
     for name in ("fundamentals", "smart-money"):
         fp = sub.add_parser(name)
@@ -193,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not a.all:
             t = t[t["signal"] != "AVOID"]
+        from .alerts.rules import PAPER_NOTE, plans_paper_only
+        if plans_paper_only(s):
+            print(PAPER_NOTE + "\n")
         print(f"{len(plans)} candidates: " + ", ".join(f"{k} {v}" for k, v in
               pd.Series([p.signal for p in plans]).value_counts().items()))
         cols = ["symbol", "signal", "setups", "entry_low", "entry_high", "stop", "t1", "t2", "rr1", "qty",
@@ -264,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
             al = st.alerts(a.limit)
             print(al[["day", "kind", "title", "detail", "sent"]].to_string(index=False) if len(al) else "No alerts yet.")
     elif a.cmd == "repair-splits":
+        if a.since:
+            off = pipe.official_corp_actions(a.since)
+            print(f"{len(off)} splits/bonuses added or corrected from NSE's corporate-action files.")
         gaps = pipe.infer_gap_actions(date(1990, 1, 1))
         print(f"Added {len(gaps)} splits/bonuses that NSE's files did not flag.")
         if len(gaps):

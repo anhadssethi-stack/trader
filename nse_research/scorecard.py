@@ -352,7 +352,8 @@ def latest_closes(store, settings) -> dict:
 def load(store, settings, with_momentum: bool = True) -> dict:
     from .plans import track
     from .portfolio import trades as tj
-    tab = tj.table(tj.load(settings), latest_closes(store, settings), settings["costs"])
+    book = tj.adjusted(tj.load(settings), store, settings["universe"]["series"])
+    tab = tj.table(book, latest_closes(store, settings), settings["costs"])
     tr = track.load(store, settings)
     mom = load_momentum_paper(store, settings) if with_momentum else None
     bench = store.index_prices(settings["benchmark"]["index_name"])
