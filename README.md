@@ -426,6 +426,10 @@ Sectors are NSE's "Industry" for each Nifty 500 stock. A sector needs at least 3
 
 ### Trade plans (`trade_plan` in settings.yaml)
 
+**Paper only** since 30 Dec 2026 (`plan_status.paper_only`): plans are still made and tracked every day, but they are
+labelled "paper only" in the app, alerts, report and CLI, because the live plans were losing and nothing tested in
+research round 6 fixed them. Set it to `false` to remove the labels.
+
 A **candidate** is a stock where one of the backtested setups (section 4b) fired on the latest
 day. Long setups give **BUY** (cash delivery). Short setups give **SELL** (stock futures, so F&O
 stocks only).
@@ -589,6 +593,18 @@ filters) by their 12-month return ignoring the latest month (12-1 momentum). Hol
   in red, and again when the paper portfolio is `drawdown_warn_pct` below its peak.
 - CLI: `python -m nse_research.cli momentum` prints the list.
 
+### Learned list: a monthly top 10 picked by a model, paper only (`learned` in settings.yaml)
+
+From research round 6. A boosted-tree model learns from every past month which stocks beat the others over the next
+month (34 price, volume and delivery inputs) and ranks the same liquid stocks at each month-end. In testing it did about
+as well as momentum with smaller falls, but not provably better, so it only runs on paper beside it.
+
+- The daily run makes the list on the month's last trading day (about 2 extra minutes) and saves it in
+  data/learned_lists/. A saved list is never rewritten, and the paper portfolio uses only saved lists. If that evening's
+  run is missed, the next one makes the list from prices up to the month-end only, and the page says it was late.
+- The recipe is fixed in momentum/learned.py. The start date is in data/learned_paper.yaml.
+- Stocks with an unexplained split-size price jump in the last year are left out.
+
 ### Scorecard: your trades, the app's plans and momentum vs Nifty 500, month by month (`scorecard` in settings.yaml)
 
 One page that puts three ways of trading side by side, each against the Nifty 500:
@@ -668,6 +684,7 @@ nse_research/
   plans/trade_plan.py         BUY/SELL/AVOID, entry, stop, targets, sizing, ₹ P/L, history
   momentum/strategy.py        monthly 12-1 momentum top 10: ranking, rebalance changes, simulation
   momentum/paper.py           paper-trading start date (data/momentum_paper.yaml)
+  momentum/learned.py         learned monthly list: inputs, model, saved lists, paper portfolio
   scorecard.py                monthly scorecard: your trades, app plans, momentum paper vs Nifty 500
   scenarios/forward.py        bull/base/bear scenarios: trend view and earnings/valuation view
   alerts/rules.py             alert rules (new signals, price levels, sector turns, deals, run problems)
@@ -732,7 +749,7 @@ delisted stay in the history (useful against survivorship bias in Phase 2).
    page, a sector marked Leading should have outperformed the Nifty 500 over 3 months (RS > 0)
    and by more than it did a month ago.
 3. Run `python -m nse_research.cli backtest` if the stored backtest is older than the setups,
-   then open **Trade plans**. For one BUY, check by hand: stop = close − 2 × ATR,
+   then open **Trade plans**. For one BUY, check by hand: stop = close − 3 × ATR,
    T2 = close + 3 × (close − stop), quantity = min(₹1,00,000 ÷ (close − stop), ₹5,00,000 ÷ close).
 4. Every plan shows its reasons, each AVOID shows why, and each hit rate names its number of trades.
 

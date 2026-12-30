@@ -57,7 +57,12 @@ def write_report(settings, store, run, ctx: dict) -> Path:
     fund = ctx.get("fund")
     fmap = {r["symbol"]: r for r in fund.to_dict("records")} if fund is not None and len(fund) else {}
     act = [p for p in run.plans if p.signal in ("BUY", "SELL")]
-    L += ["", "## BUY and SELL plans", ""]
+    from ..alerts.rules import plans_paper_only
+    paper_only = plans_paper_only(settings)
+    L += ["", "## BUY and SELL plans" + (" (paper only)" if paper_only else ""), ""]
+    if paper_only:
+        L += ["**Paper only: don't trade these with real money.** The live plans were losing money at the last "
+              "review (21 Dec 2026) and nothing tested fixed them. They are still made and tracked below so any change shows up.", ""]
     if not act:
         L.append(f"None today ({len(run.plans)} candidates, all AVOID: see the Trade plans page for why).")
     for p in act:
@@ -83,6 +88,9 @@ def write_report(settings, store, run, ctx: dict) -> Path:
     except Exception as e:  # noqa: BLE001
         L.append(f"Not available: {e}")
     L.append("")
+    for m in ctx.get("learned_made") or []:
+        L += [f"## Learned monthly list, {m['day']:%d %b %Y} (paper only)", "",
+              f"{', '.join(m['top'])}. The paper portfolio buys these at the next open; see the Learned list page.", ""]
     if ctx.get("scorecard_path"):
         L += ["## Monthly scorecard", "",
               f"Last month's scorecard (your trades, the app's plans and the momentum paper portfolio vs the "

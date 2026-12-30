@@ -193,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not a.all:
             t = t[t["signal"] != "AVOID"]
+        from .alerts.rules import PAPER_NOTE, plans_paper_only
+        if plans_paper_only(s):
+            print(PAPER_NOTE + "\n")
         print(f"{len(plans)} candidates: " + ", ".join(f"{k} {v}" for k, v in
               pd.Series([p.signal for p in plans]).value_counts().items()))
         cols = ["symbol", "signal", "setups", "entry_low", "entry_high", "stop", "t1", "t2", "rr1", "qty",

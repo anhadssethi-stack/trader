@@ -6,6 +6,8 @@ tracker can't be tuned after the fact:
 - `start_after` is the latest price day when you pressed Start. The paper portfolio is formed at the first
   month-end on or after that day and bought at the next trading day's open, so no result is ever based on
   prices you had already seen.
+
+The learned monthly list (momentum/learned.py) keeps its own start the same way, in data/learned_paper.yaml.
 """
 from __future__ import annotations
 
@@ -19,13 +21,13 @@ import yaml
 from . import strategy
 
 
-def path(settings) -> Path:
+def path(settings, name: str = "momentum") -> Path:
     db = os.environ.get("NSE_RESEARCH_DB")
-    return (Path(db).expanduser() if db else settings.path("db_path")).parent / "momentum_paper.yaml"
+    return (Path(db).expanduser() if db else settings.path("db_path")).parent / f"{name}_paper.yaml"
 
 
-def load(settings) -> dict | None:
-    p = path(settings)
+def load(settings, name: str = "momentum") -> dict | None:
+    p = path(settings, name)
     if not p.exists():
         return None
     with open(p) as f:
@@ -33,19 +35,19 @@ def load(settings) -> dict | None:
     return d if d.get("start_after") else None
 
 
-def start(settings, latest_price_day: date | str, note: str = "") -> dict:
+def start(settings, latest_price_day: date | str, note: str = "", name: str = "momentum") -> dict:
     d = {"start_after": str(pd.Timestamp(latest_price_day).date()),
          "created": datetime.now().isoformat(timespec="seconds"), "note": note or ""}
-    p = path(settings)
+    p = path(settings, name)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "w") as f:
-        f.write("# Momentum paper trading (Momentum page). Delete this file, or press Stop on the page, to reset.\n")
+        f.write(f"# {name.capitalize()} paper trading ({name.capitalize()} page). Delete this file, or press Stop on the page, to reset.\n")
         yaml.safe_dump(d, f, sort_keys=False)
     return d
 
 
-def stop(settings) -> None:
-    p = path(settings)
+def stop(settings, name: str = "momentum") -> None:
+    p = path(settings, name)
     if p.exists():
         p.unlink()
 

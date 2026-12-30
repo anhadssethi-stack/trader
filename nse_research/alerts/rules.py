@@ -3,6 +3,7 @@ each with its reason. Nothing here sends anything: see alerts/notify.py.
 
 Kinds (each can be switched off in settings.yaml → alerts.kinds):
 - new_signal:    a stock has a BUY or SELL plan today that it didn't have on the previous plan day
+- learned_list:  the learned monthly list for a month-end is ready (paper trading, round 6)
 - price_level:   a watch-list stock closed above / below a level you set (alerts.watchlist)
 - sector_turn:   a sector moved into Leading or Improving, or out of Leading
 - investor_deal: a bulk/block deal by a name on your smart-money watch list
@@ -27,7 +28,21 @@ def _money(x) -> str:
     return f"-₹{-x:,.2f}" if x < 0 else f"₹{x:,.2f}"
 
 
-def new_signals(today: list[dict], previous: list[dict]) -> list[dict]:
+PAPER_NOTE = "PAPER ONLY: don't trade this with real money."
+
+
+def plans_paper_only(settings) -> bool:
+    return bool((settings.get("plan_status") or {}).get("paper_only", False))
+
+
+def learned_lists(made: list[dict]) -> list[dict]:
+    """made: from momentum.learned.update."""
+    return [alert("learned_list", f"{m['day']:%Y-%m-%d}", f"Learned list for {m['day']:%d %b %Y} is ready (paper only)",
+                  f"Top {len(m['top'])}: {', '.join(m['top'])}. The paper portfolio buys at the next open.")
+            for m in made]
+
+
+def new_signals(today: list[dict], previous: list[dict], paper_only: bool = False) -> list[dict]:
     """today / previous: saved plan dicts (TradePlan.to_dict()) for two plan days."""
     before = {p["symbol"]: p["signal"] for p in previous}
     out = []
@@ -40,7 +55,10 @@ def new_signals(today: list[dict], previous: list[dict]) -> list[dict]:
                   f"T1 {_money(t1)}, qty {p.get('qty', 0):,}. Setups: {', '.join(p.get('setups') or [])}.")
         if p.get("history"):
             detail += " " + p["history"][0]
-        out.append(alert("new_signal", f"{p['symbol']}:{sig}", f"{sig} {p['symbol']}", detail, p["symbol"]))
+        title = f"{sig} {p['symbol']}"
+        if paper_only:
+            title, detail = f"Paper {title}", f"{PAPER_NOTE} {detail}"
+        out.append(alert("new_signal", f"{p['symbol']}:{sig}", title, detail, p["symbol"]))
     return out
 
 

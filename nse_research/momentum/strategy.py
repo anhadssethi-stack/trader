@@ -167,9 +167,11 @@ def changes(target: list[str], holdings: list[str]) -> dict:
             "keep": [s for s in target if s in h]}
 
 
-def simulate(panel: Panel, bench: pd.Series | None, pr: dict, costs: dict, start, end=None) -> dict:
+def simulate(panel: Panel, bench: pd.Series | None, pr: dict, costs: dict, start, end=None, ranker=None) -> dict:
     """Follow the rule from the close of `start` (a month-end; the first buys are at the next open)
-    to `end` (default: the latest stored day). Returns equity, trades, holdings and the rebalance log."""
+    to `end` (default: the latest stored day). Returns equity, trades, holdings and the rebalance log.
+    ranker(panel, day) gives the ranked stocks (default: `ranking`, 12-1 momentum); None from it means
+    there is no list for that day, so the holdings stay as they are."""
     C, O = panel.C, panel.O
     start = pd.Timestamp(start)
     days = C.index[(C.index >= start) & ((C.index <= pd.Timestamp(end)) if end is not None else True)]
@@ -221,7 +223,9 @@ def simulate(panel: Panel, bench: pd.Series | None, pr: dict, costs: dict, start
                 sell(sym, C[sym].loc[:day].dropna().iat[-1], day, "data ended")
         eq.append(cap + realized + _open_value(pos, C, day, costs, slip))
         if day in reb:
-            ranked = ranking(panel, day)
+            ranked = (ranker or ranking)(panel, day)
+            if ranked is None:
+                continue
             pending = {"day": day, "target": pick(ranked, list(pos), pr)}
     last = days[-1] if len(days) else start
     hold = []

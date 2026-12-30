@@ -1,7 +1,7 @@
 """The daily after-close run: every step in order, each one timed and logged.
 
 Steps: prices → scan → deals & FII/DII flows → shareholding slice → fundamentals slice →
-sectors → trade plans → alerts → report → notify. With daily.keep_going (the default) a
+sectors → trade plans → learned monthly list → alerts → report → notify. With daily.keep_going (the default) a
 failed step is recorded, raised as an alert, and the steps that don't need it still run.
 A step whose input failed is marked "skipped" with the reason. Every run is saved in the
 `runs` table (Alerts page) and as a Markdown report in data/reports/.
@@ -206,6 +206,14 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         return ", ".join(f"{k} {v}" for k, v in n.items()) or "no candidates"
     step("trade plans", plans, needs=("scan",))
 
+    def learned_list():
+        from ..momentum import learned
+        if not (settings.get("learned") or {}).get("enabled"):
+            return "off (learned.enabled)"
+        msg, ctx["learned_made"] = learned.update(settings, store)
+        return msg
+    step("learned monthly list", learned_list, needs=("prices",))
+
     # ------------------------------------------------------------------ alerts, report, notify
     def trade_exit_alerts():
         from ..portfolio import trades as tj
@@ -225,7 +233,9 @@ def run_daily(settings, store, now: datetime | None = None, fetch: bool = True,
         from ..smartmoney.tracker import recent_deals
         al: list[dict] = []
         if ctx.get("ok:trade plans"):
-            al += rules.new_signals([p.to_dict() for p in run.plans], ctx.get("prev_plans", []))
+            al += rules.new_signals([p.to_dict() for p in run.plans], ctx.get("prev_plans", []),
+                                    paper_only=rules.plans_paper_only(settings))
+        al += rules.learned_lists(ctx.get("learned_made") or [])
         wl = watchlist.load(settings)
         if wl:
             syms = sorted({str(w["symbol"]).upper() for w in wl})
